@@ -194,7 +194,7 @@ class RoutingRepository {
                     origin
                 }
                 val street = step.name.ifBlank {
-                    if (maneuver == RepiBandProtocol.ManeuverType.ARRIVE) destinationName else "Unnamed road"
+                    if (maneuver == RepiBandProtocol.ManeuverType.ARRIVE) destinationName else "đường phía trước"
                 }
                 val instruction = buildInstructionText(maneuver, street, step.maneuver.exit)
                 RouteStep(

@@ -258,6 +258,11 @@ class VoiceAlertManager(private val context: Context) {
         am.mode = AudioManager.MODE_NORMAL
     }
 
+    fun stopAndReleaseSco() {
+        tts?.stop()
+        releaseScoIfNeeded()
+    }
+
     fun release() {
         releaseScoIfNeeded()
         audioManager?.unregisterAudioDeviceCallback(deviceCallback)

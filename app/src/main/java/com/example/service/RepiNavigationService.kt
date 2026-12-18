@@ -24,6 +24,12 @@ class RepiNavigationService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP_APP) {
+            RepiAppLifecycleBridge.requestStopApp()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_STOP) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -63,13 +69,35 @@ class RepiNavigationService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val stopAppIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, RepiNavigationService::class.java).apply {
+                action = ACTION_STOP_APP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_close_clear_cancel,
+            "Dừng",
+            stopAppIntent
+        )
+            .setShowsUserInterface(false)
+            .build()
+
         val title = if (distance.isNotBlank()) "$distance • $instruction" else instruction
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_directions)
             .setContentTitle(title)
-            .setContentText("Đang gửi chỉ đường & cảnh báo tới Repi Band")
+            .setContentText("Đang chạy RepiNav · Bấm Dừng để thoát và ngắt âm thanh")
+            .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(true)
             .setOngoing(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openIntent)
+            .addAction(stopAction)
             .build()
     }
 
@@ -82,6 +110,7 @@ class RepiNavigationService : Service() {
         private var lastAlertNotificationId: Int? = null
         const val ACTION_START = "com.example.action.START_NAV"
         const val ACTION_STOP = "com.example.action.STOP_NAV"
+        const val ACTION_STOP_APP = "com.example.action.STOP_APP"
         const val EXTRA_INSTRUCTION = "extra_instruction"
         const val EXTRA_DISTANCE = "extra_distance"
 
@@ -222,5 +251,14 @@ class RepiNavigationService : Service() {
                 context.stopService(Intent(context, RepiNavigationService::class.java))
             }
         }
+    }
+}
+
+object RepiAppLifecycleBridge {
+    @Volatile
+    var onStopAppRequested: (() -> Unit)? = null
+
+    fun requestStopApp() {
+        onStopAppRequested?.invoke()
     }
 }

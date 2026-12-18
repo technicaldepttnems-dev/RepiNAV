@@ -7,9 +7,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.VoiceAlertManager
 import com.example.audio.WatchAudioStatus
+import com.example.ble.AudioProfileControlState
 import com.example.ble.BleConnectionState
 import com.example.ble.BleDeviceUiModel
 import com.example.ble.BleTransmissionLog
+import com.example.ble.BluetoothAudioProfileController
 import com.example.ble.RepiBandBleManager
 import com.example.ble.RepiBandProtocol
 import com.example.data.CustomHazardPin
@@ -27,6 +29,7 @@ import com.example.navigation.RouteStep
 import com.example.navigation.RoutingRepository
 import com.example.service.ParsedVietmapAlert
 import com.example.service.RepiNavigationService
+import com.example.service.RepiAppLifecycleBridge
 import com.example.service.VietmapBridge
 import com.example.service.VietmapRelayState
 import kotlinx.coroutines.Job
@@ -45,6 +48,7 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
     private val prefsRepo = UserPreferencesRepository(application)
     private val customHazardRepo = CustomHazardRepository(application)
     val bleManager = RepiBandBleManager(application)
+    val bluetoothAudioController = BluetoothAudioProfileController(application)
     val voiceAlertManager = VoiceAlertManager(application)
     private val routingRepo = RoutingRepository()
     private val roadHazardRepo = RoadHazardRepository()
@@ -63,8 +67,14 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
         bleManager.vibrationPulseEvent
     val watchMirrorEnabled: StateFlow<Boolean> = bleManager.watchMirrorEnabled
     val watchAudioStatus: StateFlow<WatchAudioStatus> = voiceAlertManager.audioStatus
+    val audioProfileState: StateFlow<AudioProfileControlState> = bluetoothAudioController.state
     val vietmapRelayState: StateFlow<VietmapRelayState> = VietmapBridge.relayState
     val navState: StateFlow<NavigationUiState> = navigationEngine.uiState
+
+    private val _shouldCloseApp = MutableStateFlow(false)
+    val shouldCloseApp: StateFlow<Boolean> = _shouldCloseApp.asStateFlow()
+
+    private var appStoppedByUser = false
 
     private val _destinationQuery = MutableStateFlow("")
     val destinationQuery: StateFlow<String> = _destinationQuery.asStateFlow()
@@ -126,9 +136,10 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        // Keep Foreground Service notification updated while actively navigating
+        // Keep Foreground Service notification visible while RepiNav runs (includes "Dừng" button)
         viewModelScope.launch {
             navState.collectLatest { state ->
+                if (appStoppedByUser) return@collectLatest
                 if (state.isNavigating) {
                     val distText = DistanceFormatter.format(
                         state.distanceToNextTurnMeters,
@@ -140,7 +151,11 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
                         distText
                     )
                 } else {
-                    RepiNavigationService.stop(getApplication())
+                    RepiNavigationService.startOrUpdate(
+                        getApplication(),
+                        "RepiNav đang chạy",
+                        ""
+                    )
                 }
             }
         }
@@ -155,6 +170,13 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
         VietmapBridge.attachHandler { parsed ->
             handleRelayedVietmapAlert(parsed)
         }
+
+        RepiAppLifecycleBridge.onStopAppRequested = {
+            stopAppAndAudio()
+        }
+
+        // Automatically try enabling Phone Calls (HFP) & Media Audio (A2DP) for REPIBAND on startup
+        requestEnableWatchAudioProfiles()
 
         if (navigationEngine.hasLocationPermission()) {
             navigationEngine.startLocationTracking()
@@ -651,8 +673,39 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
             .getLaunchIntentForPackage("com.wynauto.wyn")
     }
 
+    fun requestEnableWatchAudioProfiles() {
+        val prefs = preferences.value
+        bluetoothAudioController.requestAudioProfiles(
+            enabled = true,
+            savedAddress = prefs.savedDeviceAddress,
+            savedName = prefs.savedDeviceName
+        )
+    }
+
+    fun openBluetoothSettings(): Intent {
+        return bluetoothAudioController.buildBluetoothSettingsIntent()
+    }
+
+    fun stopAppAndAudio() {
+        appStoppedByUser = true
+        val prefs = preferences.value
+        navigationEngine.stopNavigation()
+        navigationEngine.stopLocationTracking()
+        voiceAlertManager.stopAndReleaseSco()
+        bleManager.stopScan()
+        bleManager.disconnect()
+        bluetoothAudioController.requestAudioProfiles(
+            enabled = false,
+            savedAddress = prefs.savedDeviceAddress,
+            savedName = prefs.savedDeviceName
+        )
+        RepiNavigationService.stop(getApplication())
+        _shouldCloseApp.value = true
+    }
+
     override fun onCleared() {
         super.onCleared()
+        RepiAppLifecycleBridge.onStopAppRequested = null
         VietmapBridge.attachHandler(null)
         navigationEngine.stopLocationTracking()
         bleManager.stopScan()

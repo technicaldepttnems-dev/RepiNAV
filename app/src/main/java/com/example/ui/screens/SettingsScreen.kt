@@ -62,6 +62,7 @@ fun SettingsScreen(
 ) {
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val watchAudioStatus by viewModel.watchAudioStatus.collectAsStateWithLifecycle()
+    val audioProfileState by viewModel.audioProfileState.collectAsStateWithLifecycle()
     val customHazards by viewModel.customHazards.collectAsStateWithLifecycle()
     val vietmapRelayState by viewModel.vietmapRelayState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -74,6 +75,7 @@ fun SettingsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 listenerEnabled = VietmapBridge.isNotificationListenerEnabled(context)
+                viewModel.voiceAlertManager.refreshAudioDevices()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -426,6 +428,54 @@ fun SettingsScreen(
                                     label = { Text(label) },
                                     modifier = Modifier.testTag("audio_route_$mode")
                                 )
+                            }
+                        }
+
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Cuộc gọi điện thoại & Âm thanh nghe nhìn",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = audioProfileState.statusMessageVi,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(viewModel.openBluetoothSettings())
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("open_bluetooth_settings_button")
+                                    ) {
+                                        Text("Cài đặt Bluetooth", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Button(
+                                        onClick = { viewModel.stopAppAndAudio() },
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("stop_app_and_audio_button")
+                                    ) {
+                                        Text("Dừng app", maxLines = 1)
+                                    }
+                                }
                             }
                         }
 
