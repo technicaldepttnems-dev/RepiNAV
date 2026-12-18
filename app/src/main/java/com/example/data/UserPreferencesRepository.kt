@@ -23,7 +23,10 @@ data class RepiUserPreferences(
     val travelProfile: String = "driving",
     val darkCockpitTheme: Boolean = true,
     val voiceAlertsEnabled: Boolean = true,
-    val watchAudioRouteMode: String = "auto" // "auto", "a2dp", "sco"
+    val watchAudioRouteMode: String = "auto", // "auto", "a2dp", "sco"
+    val mapTileStyle: String = "standard", // "standard", "satellite"
+    val speedZoneReminderSeconds: Int = 15, // 0 = announce once per zone
+    val overSpeedRepeatSeconds: Int = 5
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -39,6 +42,9 @@ class UserPreferencesRepository(private val context: Context) {
         val DARK_COCKPIT_THEME = booleanPreferencesKey("dark_cockpit_theme")
         val VOICE_ALERTS_ENABLED = booleanPreferencesKey("voice_alerts_enabled")
         val WATCH_AUDIO_ROUTE_MODE = stringPreferencesKey("watch_audio_route_mode")
+        val MAP_TILE_STYLE = stringPreferencesKey("map_tile_style")
+        val SPEED_ZONE_REMINDER_SECONDS = intPreferencesKey("speed_zone_reminder_seconds")
+        val OVER_SPEED_REPEAT_SECONDS = intPreferencesKey("over_speed_repeat_seconds")
     }
 
     val preferencesFlow: Flow<RepiUserPreferences> = context.dataStore.data.map { prefs ->
@@ -52,7 +58,10 @@ class UserPreferencesRepository(private val context: Context) {
             travelProfile = prefs[Keys.TRAVEL_PROFILE] ?: "driving",
             darkCockpitTheme = prefs[Keys.DARK_COCKPIT_THEME] ?: true,
             voiceAlertsEnabled = prefs[Keys.VOICE_ALERTS_ENABLED] ?: true,
-            watchAudioRouteMode = prefs[Keys.WATCH_AUDIO_ROUTE_MODE] ?: "auto"
+            watchAudioRouteMode = prefs[Keys.WATCH_AUDIO_ROUTE_MODE] ?: "auto",
+            mapTileStyle = prefs[Keys.MAP_TILE_STYLE] ?: "standard",
+            speedZoneReminderSeconds = prefs[Keys.SPEED_ZONE_REMINDER_SECONDS] ?: 15,
+            overSpeedRepeatSeconds = prefs[Keys.OVER_SPEED_REPEAT_SECONDS] ?: 5
         )
     }
 
@@ -100,5 +109,17 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setWatchAudioRouteMode(mode: String) {
         context.dataStore.edit { it[Keys.WATCH_AUDIO_ROUTE_MODE] = mode }
+    }
+
+    suspend fun setMapTileStyle(style: String) {
+        context.dataStore.edit { it[Keys.MAP_TILE_STYLE] = style }
+    }
+
+    suspend fun setSpeedZoneReminderSeconds(seconds: Int) {
+        context.dataStore.edit { it[Keys.SPEED_ZONE_REMINDER_SECONDS] = seconds.coerceAtLeast(0) }
+    }
+
+    suspend fun setOverSpeedRepeatSeconds(seconds: Int) {
+        context.dataStore.edit { it[Keys.OVER_SPEED_REPEAT_SECONDS] = seconds.coerceIn(3, 60) }
     }
 }

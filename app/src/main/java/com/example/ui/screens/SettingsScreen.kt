@@ -233,6 +233,53 @@ fun SettingsScreen(
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+                        Text(
+                            text = "Nhắc lại giới hạn tốc độ đoạn đường",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                10 to "10s",
+                                15 to "15s",
+                                30 to "30s",
+                                0 to "1 lần"
+                            ).forEach { (sec, label) ->
+                                FilterChip(
+                                    selected = prefs.speedZoneReminderSeconds == sec,
+                                    onClick = { viewModel.setSpeedZoneReminderSeconds(sec) },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("speed_zone_repeat_$sec")
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Nhắc lại khi chạy quá tốc độ",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                5 to "5s",
+                                10 to "10s",
+                                15 to "15s"
+                            ).forEach { (sec, label) ->
+                                FilterChip(
+                                    selected = prefs.overSpeedRepeatSeconds == sec,
+                                    onClick = { viewModel.setOverSpeedRepeatSeconds(sec) },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("overspeed_repeat_$sec")
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,

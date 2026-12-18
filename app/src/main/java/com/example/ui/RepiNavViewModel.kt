@@ -99,7 +99,9 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
                 navigationEngine.updatePreferences(
                     metric = prefs.useMetricUnits,
                     preTurnMeters = prefs.preTurnAlertMeters,
-                    vibIntensity = prefs.vibrationIntensity
+                    vibIntensity = prefs.vibrationIntensity,
+                    speedZoneReminderSec = prefs.speedZoneReminderSeconds,
+                    overSpeedRepeatSec = prefs.overSpeedRepeatSeconds
                 )
                 voiceAlertManager.updateSettings(
                     voiceEnabled = prefs.voiceAlertsEnabled,
@@ -498,6 +500,18 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
 
     fun setDarkCockpitTheme(dark: Boolean) {
         viewModelScope.launch { prefsRepo.setDarkCockpitTheme(dark) }
+    }
+
+    fun setMapTileStyle(style: String) {
+        viewModelScope.launch { prefsRepo.setMapTileStyle(style) }
+    }
+
+    fun setSpeedZoneReminderSeconds(seconds: Int) {
+        viewModelScope.launch { prefsRepo.setSpeedZoneReminderSeconds(seconds) }
+    }
+
+    fun setOverSpeedRepeatSeconds(seconds: Int) {
+        viewModelScope.launch { prefsRepo.setOverSpeedRepeatSeconds(seconds) }
     }
 
     fun buildGoogleMapsIntent(): Intent? {

@@ -48,6 +48,7 @@ class NavigationEngine(
     val uiState: StateFlow<NavigationUiState> = _uiState.asStateFlow()
 
     private var simulationJob: Job? = null
+    private var speedAlertTickerJob: Job? = null
     private var hazardFetchJob: Job? = null
     private var routeHazardFetchJob: Job? = null
     private var locationUpdatesActive = false
@@ -59,20 +60,28 @@ class NavigationEngine(
     private var lastHazardFetchLocation: LatLngPoint? = null
     private var lastHazardFetchTimeMs: Long = 0L
     private var lastSpeedAlertTimeMs: Long = 0L
+    private var lastZoneReminderTimeMs: Long = 0L
     private var lastAnnouncedSpeedLimitKmh: Int? = null
+    private var wasOverSpeed: Boolean = false
 
     private var useMetricUnits: Boolean = true
     private var preTurnThresholdMeters: Int = 150
     private var vibrationIntensity: Int = 2
+    private var speedZoneReminderSeconds: Int = 15
+    private var overSpeedRepeatSeconds: Int = 5
 
     fun updatePreferences(
         metric: Boolean,
         preTurnMeters: Int,
-        vibIntensity: Int
+        vibIntensity: Int,
+        speedZoneReminderSec: Int = 15,
+        overSpeedRepeatSec: Int = 5
     ) {
         useMetricUnits = metric
         preTurnThresholdMeters = preTurnMeters
         vibrationIntensity = vibIntensity
+        speedZoneReminderSeconds = speedZoneReminderSec.coerceAtLeast(0)
+        overSpeedRepeatSeconds = overSpeedRepeatSec.coerceIn(3, 60)
     }
 
     fun updateCustomHazards(pins: List<CustomHazardPin>) {
@@ -214,10 +223,13 @@ class NavigationEngine(
     fun startNavigation(simulateRoute: Boolean) {
         val route = _uiState.value.activeRoute ?: return
         simulationJob?.cancel()
+        speedAlertTickerJob?.cancel()
         triggeredAlerts.clear()
         alertedCameraIds.clear()
         lastSpeedAlertTimeMs = 0L
+        lastZoneReminderTimeMs = 0L
         lastAnnouncedSpeedLimitKmh = null
+        wasOverSpeed = false
 
         if (route.steps.isEmpty()) return
 
@@ -251,6 +263,7 @@ class NavigationEngine(
             vibrationIntensity = vibrationIntensity
         )
 
+        startSpeedReminderTicker()
         if (simulateRoute) {
             runRouteSimulation(route)
         } else {
@@ -261,8 +274,13 @@ class NavigationEngine(
     fun stopNavigation() {
         simulationJob?.cancel()
         simulationJob = null
+        speedAlertTickerJob?.cancel()
+        speedAlertTickerJob = null
         triggeredAlerts.clear()
+        lastSpeedAlertTimeMs = 0L
+        lastZoneReminderTimeMs = 0L
         lastAnnouncedSpeedLimitKmh = null
+        wasOverSpeed = false
         _uiState.update {
             it.copy(
                 isNavigating = false,
@@ -422,6 +440,9 @@ class NavigationEngine(
     }
 
     private fun triggerArrival(route: ActiveRoute, speedKmh: Int) {
+        speedAlertTickerJob?.cancel()
+        speedAlertTickerJob = null
+        wasOverSpeed = false
         val arriveStep = route.steps.lastOrNull()
         val packet = RepiBandProtocol.NavigationPacket(
             maneuver = RepiBandProtocol.ManeuverType.ARRIVE,
@@ -630,10 +651,14 @@ class NavigationEngine(
             )
         }
 
-        if (limit != null && limit != lastAnnouncedSpeedLimitKmh) {
-            lastAnnouncedSpeedLimitKmh = limit
-            voiceAlertManager?.speakSpeedLimitZone(limit, roadName)
-        }
+        val now = System.currentTimeMillis()
+        dispatchContinuousSpeedReminders(
+            now = now,
+            speedKmh = speedKmh,
+            limit = limit,
+            roadName = roadName,
+            overSpeed = overSpeed
+        )
 
         if (nearest != null && nearestDist != null && nearestDist <= 400 && alertedCameraIds.add(nearest.id)) {
             bleManager.sendTrafficCameraAlert(
@@ -643,17 +668,73 @@ class NavigationEngine(
             )
             voiceAlertManager?.speakCameraWarning(nearestDist, nearest.maxSpeedKmh)
         }
+    }
 
-        if (overSpeed && limit != null) {
-            val now = System.currentTimeMillis()
-            if (now - lastSpeedAlertTimeMs >= 20_000L) {
+    private fun startSpeedReminderTicker() {
+        speedAlertTickerJob?.cancel()
+        speedAlertTickerJob = scope.launch {
+            while (true) {
+                delay(2000L)
+                val state = _uiState.value
+                if (!state.isNavigating) break
+                val limit = state.roadSpeedLimitKmh ?: continue
+                val roadName = state.speedLimitRoadName ?: state.currentStreet
+                dispatchContinuousSpeedReminders(
+                    now = System.currentTimeMillis(),
+                    speedKmh = state.currentSpeedKmh,
+                    limit = limit,
+                    roadName = roadName,
+                    overSpeed = state.isOverSpeedLimit
+                )
+            }
+        }
+    }
+
+    private fun dispatchContinuousSpeedReminders(
+        now: Long,
+        speedKmh: Int,
+        limit: Int?,
+        roadName: String,
+        overSpeed: Boolean
+    ) {
+        if (limit == null) {
+            wasOverSpeed = false
+            return
+        }
+
+        if (overSpeed) {
+            val repeatMs = overSpeedRepeatSeconds * 1000L
+            if (!wasOverSpeed || (now - lastSpeedAlertTimeMs) >= repeatMs) {
+                wasOverSpeed = true
                 lastSpeedAlertTimeMs = now
+                lastAnnouncedSpeedLimitKmh = limit
+                lastZoneReminderTimeMs = now
                 bleManager.sendSpeedLimitAlert(
                     currentSpeedKmh = speedKmh,
                     speedLimitKmh = limit,
-                    roadName = state.speedLimitRoadName ?: state.currentStreet
+                    roadName = roadName
                 )
                 voiceAlertManager?.speakSpeedWarning(speedKmh, limit)
+            }
+            return
+        }
+
+        // Reset overspeed cooldown as soon as driver slows back under the limit
+        if (wasOverSpeed) {
+            wasOverSpeed = false
+            lastSpeedAlertTimeMs = 0L
+        }
+
+        // Announce immediately when entering a speed-limit segment, then repeat while moving
+        if (limit != lastAnnouncedSpeedLimitKmh) {
+            lastAnnouncedSpeedLimitKmh = limit
+            lastZoneReminderTimeMs = now
+            voiceAlertManager?.speakSpeedLimitZone(limit, roadName)
+        } else if (speedZoneReminderSeconds > 0 && speedKmh >= 5) {
+            val intervalMs = speedZoneReminderSeconds * 1000L
+            if ((now - lastZoneReminderTimeMs) >= intervalMs) {
+                lastZoneReminderTimeMs = now
+                voiceAlertManager?.speakSpeedLimitZone(limit, roadName)
             }
         }
     }

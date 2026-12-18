@@ -34,11 +34,15 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.SatelliteAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -124,27 +128,53 @@ private data class SelectedMapMarker(
     val subtitle: String
 )
 
-private object OsmTileLoader {
-    private val cache = LruCache<String, ImageBitmap>(260)
+enum class MapTileStyle(val id: String, val labelVi: String) {
+    STANDARD("standard", "Bản đồ"),
+    SATELLITE("satellite", "Vệ tinh");
+
+    fun toggled(): MapTileStyle = if (this == STANDARD) SATELLITE else STANDARD
+
+    companion object {
+        fun fromId(id: String?): MapTileStyle =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: STANDARD
+    }
+}
+
+private enum class TileLayer(val prefix: String) {
+    OSM_STANDARD("osm"),
+    ESRI_IMAGERY("sat"),
+    ESRI_ROADS("sat_road"),
+    ESRI_LABELS("sat_lbl");
+
+    fun tileUrl(z: Int, x: Int, y: Int): String = when (this) {
+        OSM_STANDARD -> "https://tile.openstreetmap.org/$z/$x/$y.png"
+        ESRI_IMAGERY -> "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$z/$y/$x"
+        ESRI_ROADS -> "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/$z/$y/$x"
+        ESRI_LABELS -> "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/$z/$y/$x"
+    }
+}
+
+private object MapTileLoader {
+    private val cache = LruCache<String, ImageBitmap>(420)
     private val inFlight = mutableSetOf<String>()
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .build()
 
-    fun getCached(z: Int, x: Int, y: Int): ImageBitmap? = cache.get("$z/$x/$y")
+    fun getCached(layer: TileLayer, z: Int, x: Int, y: Int): ImageBitmap? =
+        cache.get("${layer.prefix}/$z/$x/$y")
 
-    suspend fun loadTile(z: Int, x: Int, y: Int): ImageBitmap? {
-        val key = "$z/$x/$y"
+    suspend fun loadTile(layer: TileLayer, z: Int, x: Int, y: Int): ImageBitmap? {
+        val key = "${layer.prefix}/$z/$x/$y"
         cache.get(key)?.let { return it }
         synchronized(inFlight) {
             if (!inFlight.add(key)) return null
         }
         return withContext(Dispatchers.IO) {
             try {
-                val url = "https://tile.openstreetmap.org/$z/$x/$y.png"
                 val req = Request.Builder()
-                    .url(url)
+                    .url(layer.tileUrl(z, x, y))
                     .header("User-Agent", "RepiNav-Android/1.0")
                     .build()
                 client.newCall(req).execute().use { resp ->
@@ -221,9 +251,12 @@ fun InteractiveRouteMap(
     onExpandPicker: (() -> Unit)? = null,
     onFitRoute: (() -> Unit)? = null,
     onRecenterGps: (() -> Unit)? = null,
+    mapStyle: MapTileStyle = MapTileStyle.STANDARD,
+    onMapStyleChange: ((MapTileStyle) -> Unit)? = null,
     isFollowingGps: Boolean = false,
     showCenterDropPin: Boolean = false,
     pinColor: Color = Color(0xFFE53935),
+    showStyleChip: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -479,42 +512,51 @@ fun InteractiveRouteMap(
             val dstW = ceil(scaledTileSize).toInt() + 1
             val dstH = ceil(scaledTileSize).toInt() + 1
 
-            for (tx in startTileX..endTileX) {
-                val wrappedX = ((tx % numTiles) + numTiles) % numTiles
-                for (ty in startTileY..endTileY) {
-                    val screenX = floor(tx * scaledTileSize - topLeftWorldX).toInt()
-                    val screenY = floor(ty * scaledTileSize - topLeftWorldY).toInt()
-                    val cached = OsmTileLoader.getCached(tileZoom, wrappedX, ty)
-                    if (cached != null) {
-                        drawImage(
-                            image = cached,
-                            dstOffset = IntOffset(screenX, screenY),
-                            dstSize = IntSize(dstW, dstH)
-                        )
-                    } else {
-                        // Draw scaled parent tile quadrant immediately while sharp tile loads
-                        if (tileZoom > 3) {
-                            val px = wrappedX shr 1
-                            val py = ty shr 1
-                            val parentImg = OsmTileLoader.getCached(tileZoom - 1, px, py)
-                            if (parentImg != null) {
-                                val srcX = (wrappedX and 1) * 128
-                                val srcY = (ty and 1) * 128
-                                drawImage(
-                                    image = parentImg,
-                                    srcOffset = IntOffset(srcX, srcY),
-                                    srcSize = IntSize(128, 128),
-                                    dstOffset = IntOffset(screenX, screenY),
-                                    dstSize = IntSize(dstW, dstH)
-                                )
-                            }
-                        }
+            val activeLayers = if (mapStyle == MapTileStyle.SATELLITE) {
+                listOf(TileLayer.ESRI_IMAGERY, TileLayer.ESRI_ROADS, TileLayer.ESRI_LABELS)
+            } else {
+                listOf(TileLayer.OSM_STANDARD)
+            }
 
-                        val key = "$tileZoom/$wrappedX/$ty"
-                        if (requestedKeys.add(key)) {
-                            scope.launch {
-                                val loaded = OsmTileLoader.loadTile(tileZoom, wrappedX, ty)
-                                if (loaded != null) tileTick++
+            for (layer in activeLayers) {
+                val isBaseLayer = layer == activeLayers.first()
+                for (tx in startTileX..endTileX) {
+                    val wrappedX = ((tx % numTiles) + numTiles) % numTiles
+                    for (ty in startTileY..endTileY) {
+                        val screenX = floor(tx * scaledTileSize - topLeftWorldX).toInt()
+                        val screenY = floor(ty * scaledTileSize - topLeftWorldY).toInt()
+                        val cached = MapTileLoader.getCached(layer, tileZoom, wrappedX, ty)
+                        if (cached != null) {
+                            drawImage(
+                                image = cached,
+                                dstOffset = IntOffset(screenX, screenY),
+                                dstSize = IntSize(dstW, dstH)
+                            )
+                        } else {
+                            // Draw scaled parent tile quadrant immediately while sharp base tile loads
+                            if (isBaseLayer && tileZoom > 3) {
+                                val px = wrappedX shr 1
+                                val py = ty shr 1
+                                val parentImg = MapTileLoader.getCached(layer, tileZoom - 1, px, py)
+                                if (parentImg != null) {
+                                    val srcX = (wrappedX and 1) * 128
+                                    val srcY = (ty and 1) * 128
+                                    drawImage(
+                                        image = parentImg,
+                                        srcOffset = IntOffset(srcX, srcY),
+                                        srcSize = IntSize(128, 128),
+                                        dstOffset = IntOffset(screenX, screenY),
+                                        dstSize = IntSize(dstW, dstH)
+                                    )
+                                }
+                            }
+
+                            val key = "${layer.prefix}/$tileZoom/$wrappedX/$ty"
+                            if (requestedKeys.add(key)) {
+                                scope.launch {
+                                    val loaded = MapTileLoader.loadTile(layer, tileZoom, wrappedX, ty)
+                                    if (loaded != null) tileTick++
+                                }
                             }
                         }
                     }
@@ -536,13 +578,17 @@ fun InteractiveRouteMap(
                 }
                 drawPath(
                     path = path,
-                    color = Color(0xFF0A3D62),
-                    style = Stroke(width = 13f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    color = if (mapStyle == MapTileStyle.SATELLITE) Color.White else Color(0xFF0A3D62),
+                    style = Stroke(
+                        width = if (mapStyle == MapTileStyle.SATELLITE) 15f else 13f,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
                 )
                 drawPath(
                     path = path,
                     color = Color(0xFF29B6F6),
-                    style = Stroke(width = 7.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    style = Stroke(width = 8f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
             }
 
@@ -831,6 +877,30 @@ fun InteractiveRouteMap(
                     Icon(Icons.Rounded.OpenInFull, contentDescription = "Open full map view")
                 }
             }
+            if (onMapStyleChange != null) {
+                FilledTonalIconButton(
+                    onClick = { onMapStyleChange(mapStyle.toggled()) },
+                    modifier = Modifier.testTag("map_style_toggle_button")
+                ) {
+                    Icon(
+                        imageVector = if (mapStyle == MapTileStyle.SATELLITE) {
+                            Icons.Rounded.Map
+                        } else {
+                            Icons.Rounded.SatelliteAlt
+                        },
+                        contentDescription = if (mapStyle == MapTileStyle.SATELLITE) {
+                            "Chuyển sang bản đồ thường"
+                        } else {
+                            "Chuyển sang bản đồ vệ tinh"
+                        },
+                        tint = if (mapStyle == MapTileStyle.SATELLITE) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+            }
             if (onAddHazardAtLocation != null && !showCenterDropPin) {
                 FilledTonalIconButton(
                     onClick = { isAddHazardMode = !isAddHazardMode },
@@ -886,6 +956,77 @@ fun InteractiveRouteMap(
                 }
             }
         }
+
+        // Bottom-left quick Satellite / Standard switcher chip (when no tooltip or pin banner is open)
+        if (showStyleChip && onMapStyleChange != null && selectedMarker == null && !isAddHazardMode) {
+            Surface(
+                onClick = { onMapStyleChange(mapStyle.toggled()) },
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                border = BorderStroke(
+                    1.dp,
+                    if (mapStyle == MapTileStyle.SATELLITE) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    }
+                ),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(8.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("map_style_chip_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = if (mapStyle == MapTileStyle.SATELLITE) {
+                            Icons.Rounded.SatelliteAlt
+                        } else {
+                            Icons.Rounded.Map
+                        },
+                        contentDescription = null,
+                        tint = if (mapStyle == MapTileStyle.SATELLITE) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = mapStyle.labelVi,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (mapStyle == MapTileStyle.SATELLITE) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                }
+            }
+        }
+
+        // Subtle tile attribution badge
+        if (!showCenterDropPin) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = Color(0x99000000),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+            ) {
+                Text(
+                    text = if (mapStyle == MapTileStyle.SATELLITE) "© Esri" else "© OSM",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
     }
 }
 
@@ -904,6 +1045,8 @@ fun MapLocationPickerDialog(
     onReverseGeocode: suspend (LatLngPoint) -> PlaceSearchResult?,
     onConfirmLocation: (PlaceSearchResult) -> Unit,
     onUseGps: (() -> Unit)?,
+    mapStyle: MapTileStyle = MapTileStyle.STANDARD,
+    onMapStyleChange: ((MapTileStyle) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var center by remember { mutableStateOf(initialCenter) }
@@ -943,6 +1086,9 @@ fun MapLocationPickerDialog(
                     cameras = cameras,
                     speedSigns = speedSigns,
                     onMapTapped = { center = it },
+                    mapStyle = mapStyle,
+                    onMapStyleChange = null,
+                    showStyleChip = false,
                     showCenterDropPin = true,
                     pinColor = if (target == MapPickTarget.ORIGIN) Color(0xFF00C853) else Color(0xFFE53935),
                     modifier = Modifier.fillMaxSize()
@@ -992,6 +1138,33 @@ fun MapLocationPickerDialog(
                                 },
                                 modifier = Modifier.weight(1f)
                             )
+                        }
+                    }
+
+                    if (onMapStyleChange != null) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(top = 2.dp)
+                        ) {
+                            MapTileStyle.entries.forEach { styleOption ->
+                                FilterChip(
+                                    selected = mapStyle == styleOption,
+                                    onClick = { onMapStyleChange(styleOption) },
+                                    label = { Text(styleOption.labelVi) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (styleOption == MapTileStyle.SATELLITE) {
+                                                Icons.Rounded.SatelliteAlt
+                                            } else {
+                                                Icons.Rounded.Map
+                                            },
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("picker_map_style_${styleOption.id}")
+                                )
+                            }
                         }
                     }
 
@@ -1136,6 +1309,8 @@ fun FullRouteMapDialog(
     customHazardIds: Set<Long> = emptySet(),
     onAddHazardAtLocation: ((LatLngPoint) -> Unit)? = null,
     onDeleteCustomHazard: ((Long) -> Unit)? = null,
+    mapStyle: MapTileStyle = MapTileStyle.STANDARD,
+    onMapStyleChange: ((MapTileStyle) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var center by remember { mutableStateOf(initialCenter) }
@@ -1174,6 +1349,8 @@ fun FullRouteMapDialog(
                     customHazardIds = customHazardIds,
                     onAddHazardAtLocation = onAddHazardAtLocation,
                     onDeleteCustomHazard = onDeleteCustomHazard,
+                    mapStyle = mapStyle,
+                    onMapStyleChange = onMapStyleChange,
                     isFollowingGps = followGps,
                     onRecenterGps = {
                         followGps = true

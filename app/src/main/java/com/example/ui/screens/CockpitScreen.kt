@@ -714,6 +714,8 @@ fun CockpitScreen(
                                 Toast.makeText(context, "Đã xóa điểm cảnh báo tự lưu", Toast.LENGTH_SHORT).show()
                             },
                             isFollowingGps = navState.isNavigating && followGpsWhileNavigating,
+                            mapStyle = com.example.ui.components.MapTileStyle.fromId(prefs.mapTileStyle),
+                            onMapStyleChange = { viewModel.setMapTileStyle(it.id) },
                             onRecenterGps = {
                                 followGpsWhileNavigating = true
                                 navState.currentLocation?.let { mapCenter = it }
@@ -1181,6 +1183,8 @@ fun CockpitScreen(
                 } else {
                     null
                 },
+                mapStyle = com.example.ui.components.MapTileStyle.fromId(prefs.mapTileStyle),
+                onMapStyleChange = { viewModel.setMapTileStyle(it.id) },
                 onDismiss = { activeMapPickerTarget = null }
             )
         }
@@ -1202,6 +1206,8 @@ fun CockpitScreen(
                     viewModel.deleteCustomHazard(id)
                     Toast.makeText(context, "Đã xóa điểm cảnh báo tự lưu", Toast.LENGTH_SHORT).show()
                 },
+                mapStyle = com.example.ui.components.MapTileStyle.fromId(prefs.mapTileStyle),
+                onMapStyleChange = { viewModel.setMapTileStyle(it.id) },
                 onDismiss = { showFullRouteMap = false }
             )
         }
