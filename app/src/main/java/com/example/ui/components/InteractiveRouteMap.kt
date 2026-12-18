@@ -213,6 +213,8 @@ fun InteractiveRouteMap(
     onMapTapped: ((LatLngPoint) -> Unit)? = null,
     onExpandPicker: (() -> Unit)? = null,
     onFitRoute: (() -> Unit)? = null,
+    onRecenterGps: (() -> Unit)? = null,
+    isFollowingGps: Boolean = false,
     showCenterDropPin: Boolean = false,
     pinColor: Color = Color(0xFFE53935),
     modifier: Modifier = Modifier
@@ -754,10 +756,20 @@ fun InteractiveRouteMap(
             }
             if (currentGps != null) {
                 FilledTonalIconButton(
-                    onClick = { onCenterChanged(currentGps) },
+                    onClick = {
+                        onRecenterGps?.invoke() ?: onCenterChanged(currentGps)
+                    },
                     modifier = Modifier.testTag("map_recenter_gps")
                 ) {
-                    Icon(Icons.Rounded.MyLocation, contentDescription = "Center on my GPS location")
+                    Icon(
+                        Icons.Rounded.MyLocation,
+                        contentDescription = "Center on my GPS location",
+                        tint = if (isFollowingGps) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
                 }
             }
         }
@@ -1002,6 +1014,7 @@ fun FullRouteMapDialog(
     initialCenter: LatLngPoint,
     initialZoom: Float,
     currentGps: LatLngPoint?,
+    isNavigating: Boolean = false,
     originPoint: LatLngPoint?,
     destinationPoint: LatLngPoint?,
     activeRoute: ActiveRoute?,
@@ -1011,6 +1024,13 @@ fun FullRouteMapDialog(
 ) {
     var center by remember { mutableStateOf(initialCenter) }
     var zoom by remember { mutableFloatStateOf(initialZoom) }
+    var followGps by remember { mutableStateOf(isNavigating) }
+
+    LaunchedEffect(currentGps, followGps) {
+        if (followGps && currentGps != null) {
+            center = currentGps
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1024,7 +1044,10 @@ fun FullRouteMapDialog(
                 InteractiveRouteMap(
                     center = center,
                     zoom = zoom,
-                    onCenterChanged = { center = it },
+                    onCenterChanged = {
+                        followGps = false
+                        center = it
+                    },
                     onZoomChanged = { zoom = it },
                     currentGps = currentGps,
                     originPoint = originPoint,
@@ -1032,8 +1055,15 @@ fun FullRouteMapDialog(
                     activeRoute = activeRoute,
                     cameras = cameras,
                     speedSigns = speedSigns,
+                    isFollowingGps = followGps,
+                    onRecenterGps = {
+                        followGps = true
+                        currentGps?.let { center = it }
+                        if (zoom < 15.5f) zoom = 16f
+                    },
                     onFitRoute = activeRoute?.let { route ->
                         {
+                            followGps = false
                             val (c, z) = fitRouteCamera(route.geometry)
                             center = c
                             zoom = z

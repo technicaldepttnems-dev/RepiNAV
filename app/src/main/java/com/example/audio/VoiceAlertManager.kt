@@ -129,6 +129,25 @@ class VoiceAlertManager(private val context: Context) {
         )
     }
 
+    fun speakSpeedLimitZone(speedLimitKmh: Int, roadName: String?) {
+        val cleanRoad = roadName?.takeIf {
+            it.isNotBlank() &&
+                !it.equals("Current road", ignoreCase = true) &&
+                !it.equals("Speed zone", ignoreCase = true)
+        }
+        val vi = if (cleanRoad != null) {
+            "Đoạn đường $cleanRoad giới hạn tốc độ tối đa $speedLimitKmh ki lô mét trên giờ"
+        } else {
+            "Giới hạn tốc độ tối đa $speedLimitKmh ki lô mét trên giờ"
+        }
+        val en = if (cleanRoad != null) {
+            "$cleanRoad speed limit $speedLimitKmh kilometers per hour"
+        } else {
+            "Speed limit $speedLimitKmh kilometers per hour"
+        }
+        speak(vi, en, queueFlush = false)
+    }
+
     fun speakSpeedWarning(currentSpeedKmh: Int, speedLimitKmh: Int) {
         val vi = "Chú ý quá tốc độ, đang chạy $currentSpeedKmh trên $speedLimitKmh ki lô mét trên giờ"
         val en = "Speed warning, $currentSpeedKmh in a $speedLimitKmh kilometers per hour zone"
@@ -155,7 +174,12 @@ class VoiceAlertManager(private val context: Context) {
         speak(vi, en, force = true)
     }
 
-    private fun speak(textVi: String, textEn: String, force: Boolean = false) {
+    private fun speak(
+        textVi: String,
+        textEn: String,
+        force: Boolean = false,
+        queueFlush: Boolean = true
+    ) {
         if ((!enabled && !force) || !ttsReady) return
         val engine = tts ?: return
 
@@ -194,7 +218,8 @@ class VoiceAlertManager(private val context: Context) {
                     if (useSco) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC
                 )
             }
-            engine.speak(spokenText, TextToSpeech.QUEUE_FLUSH, params, UUID.randomUUID().toString())
+            val queueMode = if (queueFlush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            engine.speak(spokenText, queueMode, params, UUID.randomUUID().toString())
         }
     }
 

@@ -57,6 +57,7 @@ class NavigationEngine(
     private var lastHazardFetchLocation: LatLngPoint? = null
     private var lastHazardFetchTimeMs: Long = 0L
     private var lastSpeedAlertTimeMs: Long = 0L
+    private var lastAnnouncedSpeedLimitKmh: Int? = null
 
     private var useMetricUnits: Boolean = true
     private var preTurnThresholdMeters: Int = 150
@@ -196,6 +197,7 @@ class NavigationEngine(
         triggeredAlerts.clear()
         alertedCameraIds.clear()
         lastSpeedAlertTimeMs = 0L
+        lastAnnouncedSpeedLimitKmh = null
 
         if (route.steps.isEmpty()) return
 
@@ -204,6 +206,7 @@ class NavigationEngine(
                 isNavigating = true,
                 isSimulating = simulateRoute,
                 currentStepIndex = 0,
+                currentLocation = if (simulateRoute) route.steps.first().maneuverLocation else it.currentLocation,
                 errorMessage = null
             )
         }
@@ -239,6 +242,7 @@ class NavigationEngine(
         simulationJob?.cancel()
         simulationJob = null
         triggeredAlerts.clear()
+        lastAnnouncedSpeedLimitKmh = null
         _uiState.update {
             it.copy(
                 isNavigating = false,
@@ -353,6 +357,16 @@ class NavigationEngine(
                         else -> if (dist <= 40) 24 else 44
                     }
 
+                    val simProgress = if (checkpoints.size > 1) {
+                        checkpoints.indexOf(dist).toDouble() / (checkpoints.size - 1).toDouble()
+                    } else 0.0
+                    val pStart = steps[idx].maneuverLocation
+                    val pEnd = upcoming.maneuverLocation
+                    val simPoint = LatLngPoint(
+                        lat = pStart.lat + (pEnd.lat - pStart.lat) * simProgress,
+                        lng = pStart.lng + (pEnd.lng - pStart.lng) * simProgress
+                    )
+
                     _uiState.update {
                         it.copy(
                             currentStepIndex = idx,
@@ -364,7 +378,8 @@ class NavigationEngine(
                             etaMinutes = etaMin,
                             currentSpeedKmh = simSpeed,
                             alertStage = stage,
-                            nextStepPreview = nextAfter
+                            nextStepPreview = nextAfter,
+                            currentLocation = simPoint
                         )
                     }
 
@@ -376,8 +391,8 @@ class NavigationEngine(
                         speedKmh = simSpeed,
                         stage = stage
                     )
-                    refreshRoadHazards(upcoming.maneuverLocation, force = false)
-                    evaluateSpeedAndCameras(upcoming.maneuverLocation, simSpeed)
+                    refreshRoadHazards(simPoint, force = false)
+                    evaluateSpeedAndCameras(simPoint, simSpeed)
                     delay(1700L)
                 }
             }
@@ -569,6 +584,11 @@ class NavigationEngine(
                 nearestCameraDistanceMeters = nearestDist,
                 isOverSpeedLimit = overSpeed
             )
+        }
+
+        if (limit != null && limit != lastAnnouncedSpeedLimitKmh) {
+            lastAnnouncedSpeedLimitKmh = limit
+            voiceAlertManager?.speakSpeedLimitZone(limit, state.speedLimitRoadName ?: state.currentStreet)
         }
 
         if (nearest != null && nearestDist != null && nearestDist <= 400 && alertedCameraIds.add(nearest.id)) {

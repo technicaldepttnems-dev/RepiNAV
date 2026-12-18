@@ -129,12 +129,23 @@ fun CockpitScreen(
     var mapCenter by remember { mutableStateOf(LatLngPoint(10.7769, 106.7009)) }
     var mapZoom by remember { mutableFloatStateOf(14f) }
     var hasInitializedMapCenter by remember { mutableStateOf(false) }
+    var followGpsWhileNavigating by remember { mutableStateOf(true) }
 
-    LaunchedEffect(navState.currentLocation) {
+    LaunchedEffect(navState.isNavigating) {
+        if (navState.isNavigating) {
+            followGpsWhileNavigating = true
+            navState.currentLocation?.let { mapCenter = it }
+            if (mapZoom < 15.5f) mapZoom = 16f
+        }
+    }
+
+    LaunchedEffect(navState.currentLocation, navState.isNavigating, followGpsWhileNavigating) {
         val gps = navState.currentLocation ?: return@LaunchedEffect
         if (!hasInitializedMapCenter) {
             mapCenter = gps
             hasInitializedMapCenter = true
+        } else if (navState.isNavigating && followGpsWhileNavigating) {
+            mapCenter = gps
         }
     }
 
@@ -683,7 +694,10 @@ fun CockpitScreen(
                         InteractiveRouteMap(
                             center = mapCenter,
                             zoom = mapZoom,
-                            onCenterChanged = { mapCenter = it },
+                            onCenterChanged = {
+                                if (navState.isNavigating) followGpsWhileNavigating = false
+                                mapCenter = it
+                            },
                             onZoomChanged = { mapZoom = it },
                             currentGps = navState.currentLocation,
                             originPoint = selectedOrigin?.location ?: navState.currentLocation,
@@ -691,9 +705,16 @@ fun CockpitScreen(
                             activeRoute = navState.activeRoute,
                             cameras = navState.allCameras,
                             speedSigns = navState.routeSpeedSigns,
+                            isFollowingGps = navState.isNavigating && followGpsWhileNavigating,
+                            onRecenterGps = {
+                                followGpsWhileNavigating = true
+                                navState.currentLocation?.let { mapCenter = it }
+                                if (mapZoom < 15.5f) mapZoom = 16f
+                            },
                             onExpandPicker = { showFullRouteMap = true },
                             onFitRoute = navState.activeRoute?.let { route ->
                                 {
+                                    followGpsWhileNavigating = false
                                     val (fitCenter, fitZoom) = fitRouteCamera(route.geometry)
                                     mapCenter = fitCenter
                                     mapZoom = fitZoom
@@ -1161,6 +1182,7 @@ fun CockpitScreen(
                 initialCenter = mapCenter,
                 initialZoom = mapZoom,
                 currentGps = navState.currentLocation,
+                isNavigating = navState.isNavigating,
                 originPoint = selectedOrigin?.location ?: navState.currentLocation,
                 destinationPoint = selectedDestination?.location,
                 activeRoute = navState.activeRoute,
