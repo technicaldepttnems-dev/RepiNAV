@@ -1,0 +1,364 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ble.BleConnectionState
+import com.example.ble.BleDeviceUiModel
+import com.example.ble.BleTransmissionLog
+import com.example.ble.RepiBandBleManager
+import com.example.ble.RepiBandProtocol
+import com.example.data.RepiUserPreferences
+import com.example.data.UserPreferencesRepository
+import com.example.navigation.DistanceFormatter
+import com.example.navigation.LatLngPoint
+import com.example.navigation.NavigationEngine
+import com.example.navigation.NavigationUiState
+import com.example.navigation.PlaceSearchResult
+import com.example.navigation.RouteStep
+import com.example.navigation.RoutingRepository
+import com.example.service.RepiNavigationService
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+class RepiNavViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val prefsRepo = UserPreferencesRepository(application)
+    val bleManager = RepiBandBleManager(application)
+    private val routingRepo = RoutingRepository()
+    val navigationEngine = NavigationEngine(application, bleManager, routingRepo)
+
+    val preferences: StateFlow<RepiUserPreferences> = prefsRepo.preferencesFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, RepiUserPreferences())
+
+    val bleState: StateFlow<BleConnectionState> = bleManager.connectionState
+    val discoveredDevices: StateFlow<List<BleDeviceUiModel>> = bleManager.discoveredDevices
+    val transmissionLogs: StateFlow<List<BleTransmissionLog>> = bleManager.transmissionLogs
+    val vibrationPulseEvent: StateFlow<Pair<Long, RepiBandProtocol.VibrationPattern>?> =
+        bleManager.vibrationPulseEvent
+    val navState: StateFlow<NavigationUiState> = navigationEngine.uiState
+
+    private val _destinationQuery = MutableStateFlow("")
+    val destinationQuery: StateFlow<String> = _destinationQuery.asStateFlow()
+
+    private val _originQuery = MutableStateFlow("")
+    val originQuery: StateFlow<String> = _originQuery.asStateFlow()
+
+    private val _selectedOrigin = MutableStateFlow<PlaceSearchResult?>(null)
+    val selectedOrigin: StateFlow<PlaceSearchResult?> = _selectedOrigin.asStateFlow()
+
+    private val _selectedDestination = MutableStateFlow<PlaceSearchResult?>(null)
+    val selectedDestination: StateFlow<PlaceSearchResult?> = _selectedDestination.asStateFlow()
+
+    private val _destinationResults = MutableStateFlow<List<PlaceSearchResult>>(emptyList())
+    val destinationResults: StateFlow<List<PlaceSearchResult>> = _destinationResults.asStateFlow()
+
+    private val _originResults = MutableStateFlow<List<PlaceSearchResult>>(emptyList())
+    val originResults: StateFlow<List<PlaceSearchResult>> = _originResults.asStateFlow()
+
+    private val _isSearchingPlaces = MutableStateFlow(false)
+    val isSearchingPlaces: StateFlow<Boolean> = _isSearchingPlaces.asStateFlow()
+
+    private val _searchError = MutableStateFlow<String?>(null)
+    val searchError: StateFlow<String?> = _searchError.asStateFlow()
+
+    private val _wearablesOnlyFilter = MutableStateFlow(false)
+    val wearablesOnlyFilter: StateFlow<Boolean> = _wearablesOnlyFilter.asStateFlow()
+
+    private var destSearchJob: Job? = null
+    private var originSearchJob: Job? = null
+    private var autoReconnectAttempted = false
+
+    init {
+        viewModelScope.launch {
+            preferences.collectLatest { prefs ->
+                navigationEngine.updatePreferences(
+                    metric = prefs.useMetricUnits,
+                    preTurnMeters = prefs.preTurnAlertMeters,
+                    vibIntensity = prefs.vibrationIntensity
+                )
+                if (!autoReconnectAttempted &&
+                    prefs.autoReconnect &&
+                    !prefs.savedDeviceAddress.isNullOrBlank() &&
+                    bleManager.hasConnectPermission() &&
+                    bleManager.isBluetoothEnabled() &&
+                    bleState.value is BleConnectionState.Disconnected
+                ) {
+                    autoReconnectAttempted = true
+                    bleManager.connectToDevice(prefs.savedDeviceAddress, prefs.savedDeviceName)
+                }
+            }
+        }
+
+        // Keep Foreground Service notification updated while actively navigating
+        viewModelScope.launch {
+            navState.collectLatest { state ->
+                if (state.isNavigating) {
+                    val distText = DistanceFormatter.format(
+                        state.distanceToNextTurnMeters,
+                        preferences.value.useMetricUnits
+                    )
+                    RepiNavigationService.startOrUpdate(
+                        getApplication(),
+                        state.currentInstruction,
+                        distText
+                    )
+                } else {
+                    RepiNavigationService.stop(getApplication())
+                }
+            }
+        }
+
+        if (navigationEngine.hasLocationPermission()) {
+            navigationEngine.startLocationTracking()
+        }
+    }
+
+    fun onLocationPermissionGranted() {
+        navigationEngine.startLocationTracking()
+    }
+
+    fun updateDestinationQuery(query: String) {
+        _destinationQuery.value = query
+        _selectedDestination.value = null
+        _searchError.value = null
+        destSearchJob?.cancel()
+        if (query.trim().length < 2) {
+            _destinationResults.value = emptyList()
+            return
+        }
+        destSearchJob = viewModelScope.launch {
+            delay(400L)
+            _isSearchingPlaces.value = true
+            routingRepo.searchDestination(query)
+                .onSuccess { results ->
+                    _destinationResults.value = results
+                    if (results.isEmpty()) _searchError.value = "No matching places found."
+                }
+                .onFailure {
+                    _searchError.value = "Place search unavailable. Check network connection."
+                }
+            _isSearchingPlaces.value = false
+        }
+    }
+
+    fun selectDestination(place: PlaceSearchResult) {
+        _selectedDestination.value = place
+        _destinationQuery.value = place.shortName
+        _destinationResults.value = emptyList()
+        _searchError.value = null
+    }
+
+    fun updateOriginQuery(query: String) {
+        _originQuery.value = query
+        _selectedOrigin.value = null
+        originSearchJob?.cancel()
+        if (query.trim().length < 2) {
+            _originResults.value = emptyList()
+            return
+        }
+        originSearchJob = viewModelScope.launch {
+            delay(400L)
+            routingRepo.searchDestination(query)
+                .onSuccess { _originResults.value = it }
+        }
+    }
+
+    fun selectOrigin(place: PlaceSearchResult) {
+        _selectedOrigin.value = place
+        _originQuery.value = place.shortName
+        _originResults.value = emptyList()
+    }
+
+    fun clearCustomOrigin() {
+        _selectedOrigin.value = null
+        _originQuery.value = ""
+        _originResults.value = emptyList()
+    }
+
+    fun calculateRoute(fallbackToSearchFirst: Boolean = true) {
+        viewModelScope.launch {
+            var dest = _selectedDestination.value
+            if (dest == null && fallbackToSearchFirst && _destinationQuery.value.isNotBlank()) {
+                _isSearchingPlaces.value = true
+                val searchRes = routingRepo.searchDestination(_destinationQuery.value)
+                _isSearchingPlaces.value = false
+                dest = searchRes.getOrNull()?.firstOrNull()?.also { selectDestination(it) }
+            }
+            if (dest == null) {
+                _searchError.value = "Enter and select a destination first."
+                return@launch
+            }
+
+            val customOrigin = _selectedOrigin.value
+            val gpsLoc = navState.value.currentLocation
+            val originPoint: LatLngPoint
+            val originLabel: String
+
+            when {
+                customOrigin != null -> {
+                    originPoint = customOrigin.location
+                    originLabel = customOrigin.shortName
+                }
+                gpsLoc != null -> {
+                    originPoint = gpsLoc
+                    originLabel = "Current GPS"
+                }
+                else -> {
+                    _searchError.value = "Waiting for GPS fix — or enter a starting address above."
+                    return@launch
+                }
+            }
+
+            navigationEngine.planRoute(
+                origin = originPoint,
+                originName = originLabel,
+                destination = dest.location,
+                destinationName = dest.shortName,
+                profile = preferences.value.travelProfile
+            )
+        }
+    }
+
+    fun startNavigation(simulate: Boolean) {
+        navigationEngine.startNavigation(simulateRoute = simulate)
+    }
+
+    fun stopNavigation() {
+        navigationEngine.stopNavigation()
+    }
+
+    fun resendCurrentInstruction() {
+        navigationEngine.resendCurrentInstructionToBand()
+    }
+
+    fun sendStepPreviewToBand(step: RouteStep) {
+        val dist = step.distanceMeters.roundToInt().coerceAtLeast(10)
+        val packet = RepiBandProtocol.NavigationPacket(
+            maneuver = step.maneuver,
+            distanceMeters = dist,
+            alertStage = RepiBandProtocol.AlertStage.PREPARE_150M,
+            etaMinutes = navState.value.etaMinutes.coerceAtLeast(1),
+            speedKmh = navState.value.currentSpeedKmh,
+            instructionText = step.instruction,
+            streetName = step.streetName
+        )
+        bleManager.sendTurnAlert(
+            packet = packet,
+            formattedDistance = DistanceFormatter.format(dist, preferences.value.useMetricUnits),
+            vibrationIntensity = preferences.value.vibrationIntensity
+        )
+    }
+
+    fun sendManualManeuverTest(
+        maneuver: RepiBandProtocol.ManeuverType,
+        distanceMeters: Int,
+        streetName: String
+    ) {
+        val stage = when {
+            maneuver == RepiBandProtocol.ManeuverType.ARRIVE -> RepiBandProtocol.AlertStage.ARRIVED
+            distanceMeters <= 40 -> RepiBandProtocol.AlertStage.IMMEDIATE_40M
+            distanceMeters <= 200 -> RepiBandProtocol.AlertStage.PREPARE_150M
+            else -> RepiBandProtocol.AlertStage.ADVANCE_500M
+        }
+        val packet = RepiBandProtocol.NavigationPacket(
+            maneuver = maneuver,
+            distanceMeters = distanceMeters,
+            alertStage = stage,
+            etaMinutes = 6,
+            speedKmh = 38,
+            instructionText = "${maneuver.shortLabel} onto $streetName",
+            streetName = streetName
+        )
+        bleManager.sendTurnAlert(
+            packet = packet,
+            formattedDistance = DistanceFormatter.format(distanceMeters, preferences.value.useMetricUnits),
+            vibrationIntensity = preferences.value.vibrationIntensity
+        )
+    }
+
+    fun sendVibrationSignal(pattern: RepiBandProtocol.VibrationPattern) {
+        bleManager.sendVibrationSignal(
+            pattern = pattern,
+            intensity = preferences.value.vibrationIntensity.coerceAtLeast(1)
+        )
+    }
+
+    fun startBleScan() {
+        bleManager.startScan()
+    }
+
+    fun stopBleScan() {
+        bleManager.stopScan()
+    }
+
+    fun connectToBand(device: BleDeviceUiModel) {
+        bleManager.connectToDevice(device.address, device.name)
+        viewModelScope.launch {
+            prefsRepo.savePairedDevice(device.address, device.name)
+        }
+    }
+
+    fun disconnectBand() {
+        bleManager.disconnect()
+    }
+
+    fun forgetSavedBand() {
+        bleManager.disconnect()
+        viewModelScope.launch { prefsRepo.clearPairedDevice() }
+    }
+
+    fun setWearablesOnlyFilter(enabled: Boolean) {
+        _wearablesOnlyFilter.value = enabled
+    }
+
+    fun setTravelProfile(profile: String) {
+        viewModelScope.launch {
+            prefsRepo.setTravelProfile(profile)
+        }
+    }
+
+    fun setAutoReconnect(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setAutoReconnect(enabled) }
+    }
+
+    fun setVibrationIntensity(level: Int) {
+        viewModelScope.launch { prefsRepo.setVibrationIntensity(level) }
+    }
+
+    fun setPreTurnAlertMeters(meters: Int) {
+        viewModelScope.launch { prefsRepo.setPreTurnAlertMeters(meters) }
+    }
+
+    fun setUseMetricUnits(metric: Boolean) {
+        viewModelScope.launch { prefsRepo.setUseMetricUnits(metric) }
+    }
+
+    fun setDarkCockpitTheme(dark: Boolean) {
+        viewModelScope.launch { prefsRepo.setDarkCockpitTheme(dark) }
+    }
+
+    fun buildGoogleMapsIntent(): Intent? {
+        val dest = _selectedDestination.value ?: return null
+        val uri = Uri.parse("google.navigation:q=${dest.location.lat},${dest.location.lng}")
+        return Intent(Intent.ACTION_VIEW, uri).apply {
+            setPackage("com.google.android.apps.maps")
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        navigationEngine.stopLocationTracking()
+        bleManager.stopScan()
+    }
+}

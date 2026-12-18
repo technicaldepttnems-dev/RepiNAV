@@ -1,0 +1,90 @@
+package com.example.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "repinav_prefs")
+
+data class RepiUserPreferences(
+    val savedDeviceAddress: String? = null,
+    val savedDeviceName: String? = null,
+    val autoReconnect: Boolean = true,
+    val vibrationIntensity: Int = 2, // 0 = Off, 1 = Mild, 2 = Strong
+    val preTurnAlertMeters: Int = 150,
+    val useMetricUnits: Boolean = true,
+    val travelProfile: String = "driving",
+    val darkCockpitTheme: Boolean = true
+)
+
+class UserPreferencesRepository(private val context: Context) {
+
+    private object Keys {
+        val SAVED_DEVICE_ADDRESS = stringPreferencesKey("saved_device_address")
+        val SAVED_DEVICE_NAME = stringPreferencesKey("saved_device_name")
+        val AUTO_RECONNECT = booleanPreferencesKey("auto_reconnect")
+        val VIBRATION_INTENSITY = intPreferencesKey("vibration_intensity")
+        val PRE_TURN_ALERT_METERS = intPreferencesKey("pre_turn_alert_meters")
+        val USE_METRIC_UNITS = booleanPreferencesKey("use_metric_units")
+        val TRAVEL_PROFILE = stringPreferencesKey("travel_profile")
+        val DARK_COCKPIT_THEME = booleanPreferencesKey("dark_cockpit_theme")
+    }
+
+    val preferencesFlow: Flow<RepiUserPreferences> = context.dataStore.data.map { prefs ->
+        RepiUserPreferences(
+            savedDeviceAddress = prefs[Keys.SAVED_DEVICE_ADDRESS],
+            savedDeviceName = prefs[Keys.SAVED_DEVICE_NAME],
+            autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: true,
+            vibrationIntensity = prefs[Keys.VIBRATION_INTENSITY] ?: 2,
+            preTurnAlertMeters = prefs[Keys.PRE_TURN_ALERT_METERS] ?: 150,
+            useMetricUnits = prefs[Keys.USE_METRIC_UNITS] ?: true,
+            travelProfile = prefs[Keys.TRAVEL_PROFILE] ?: "driving",
+            darkCockpitTheme = prefs[Keys.DARK_COCKPIT_THEME] ?: true
+        )
+    }
+
+    suspend fun savePairedDevice(address: String, name: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.SAVED_DEVICE_ADDRESS] = address
+            prefs[Keys.SAVED_DEVICE_NAME] = name
+        }
+    }
+
+    suspend fun clearPairedDevice() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(Keys.SAVED_DEVICE_ADDRESS)
+            prefs.remove(Keys.SAVED_DEVICE_NAME)
+        }
+    }
+
+    suspend fun setAutoReconnect(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_RECONNECT] = enabled }
+    }
+
+    suspend fun setVibrationIntensity(level: Int) {
+        context.dataStore.edit { it[Keys.VIBRATION_INTENSITY] = level.coerceIn(0, 2) }
+    }
+
+    suspend fun setPreTurnAlertMeters(meters: Int) {
+        context.dataStore.edit { it[Keys.PRE_TURN_ALERT_METERS] = meters }
+    }
+
+    suspend fun setUseMetricUnits(metric: Boolean) {
+        context.dataStore.edit { it[Keys.USE_METRIC_UNITS] = metric }
+    }
+
+    suspend fun setTravelProfile(profile: String) {
+        context.dataStore.edit { it[Keys.TRAVEL_PROFILE] = profile }
+    }
+
+    suspend fun setDarkCockpitTheme(dark: Boolean) {
+        context.dataStore.edit { it[Keys.DARK_COCKPIT_THEME] = dark }
+    }
+}

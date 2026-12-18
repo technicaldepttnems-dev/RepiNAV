@@ -1,0 +1,652 @@
+package com.example.ble
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Real Android Bluetooth Low Energy (BLE) connection & GATT transmission manager
+ * for Repi Band and compatible wearable devices.
+ */
+class RepiBandBleManager(private val context: Context) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    private val bluetoothAdapter: BluetoothAdapter? get() = bluetoothManager?.adapter
+
+    private val _connectionState = MutableStateFlow<BleConnectionState>(BleConnectionState.Disconnected)
+    val connectionState: StateFlow<BleConnectionState> = _connectionState.asStateFlow()
+
+    private val _discoveredDevices = MutableStateFlow<List<BleDeviceUiModel>>(emptyList())
+    val discoveredDevices: StateFlow<List<BleDeviceUiModel>> = _discoveredDevices.asStateFlow()
+
+    private val _transmissionLogs = MutableStateFlow<List<BleTransmissionLog>>(emptyList())
+    val transmissionLogs: StateFlow<List<BleTransmissionLog>> = _transmissionLogs.asStateFlow()
+
+    private val _vibrationPulseEvent = MutableStateFlow<Pair<Long, RepiBandProtocol.VibrationPattern>?>(null)
+    val vibrationPulseEvent: StateFlow<Pair<Long, RepiBandProtocol.VibrationPattern>?> = _vibrationPulseEvent.asStateFlow()
+
+    private val logIdGen = AtomicLong(1L)
+    private var scanTimeoutJob: Job? = null
+    private var isScanningInternal = false
+    private var activeGatt: BluetoothGatt? = null
+    private var activeDeviceName: String = "Repi Band"
+    private var activeDeviceAddress: String = ""
+    private var negotiatedMtu: Int = 23
+    private var batteryLevel: Int? = null
+    private var lastRssi: Int? = null
+
+    // Discovered GATT characteristics
+    private var repiNavChar: BluetoothGattCharacteristic? = null
+    private var repiHapticChar: BluetoothGattCharacteristic? = null
+    private var newAlertChar: BluetoothGattCharacteristic? = null
+    private var immediateAlertChar: BluetoothGattCharacteristic? = null
+    private var nordicUartRxChar: BluetoothGattCharacteristic? = null
+    private var batteryChar: BluetoothGattCharacteristic? = null
+
+    private data class GattWriteRequest(
+        val characteristic: BluetoothGattCharacteristic,
+        val payload: ByteArray,
+        val channelName: String,
+        val summary: String
+    )
+
+    private val writeQueue = Channel<GattWriteRequest>(capacity = Channel.UNLIMITED)
+    private var writeCompletionSignal: CompletableSignal? = null
+
+    private class CompletableSignal {
+        @Volatile
+        var completed = false
+        private val waiters = mutableListOf<() -> Unit>()
+        fun complete() {
+            completed = true
+            waiters.forEach { it.invoke() }
+            waiters.clear()
+        }
+        suspend fun await(timeoutMs: Long = 1500L) {
+            val start = System.currentTimeMillis()
+            while (!completed && (System.currentTimeMillis() - start) < timeoutMs) {
+                delay(25L)
+            }
+        }
+    }
+
+    init {
+        // Sequential GATT write dispatcher prevents GATT_BUSY (status 132) collisions
+        scope.launch(Dispatchers.IO) {
+            for (request in writeQueue) {
+                val gatt = activeGatt ?: continue
+                if (!hasConnectPermission()) continue
+                val signal = CompletableSignal()
+                writeCompletionSignal = signal
+                val dispatched = writeCharacteristicCompat(gatt, request.characteristic, request.payload)
+                if (dispatched) {
+                    signal.await()
+                    appendLog(
+                        channelName = request.channelName,
+                        uuid = request.characteristic.uuid.toString(),
+                        payload = request.payload,
+                        summary = request.summary,
+                        status = DeliveryStatus.SENT
+                    )
+                } else {
+                    appendLog(
+                        channelName = request.channelName,
+                        uuid = request.characteristic.uuid.toString(),
+                        payload = request.payload,
+                        summary = "${request.summary} (write failed)",
+                        status = DeliveryStatus.FAILED
+                    )
+                }
+                writeCompletionSignal = null
+            }
+        }
+    }
+
+    fun isBluetoothAvailable(): Boolean = bluetoothAdapter != null
+
+    fun isBluetoothEnabled(): Boolean = bluetoothAdapter?.isEnabled == true
+
+    fun hasScanPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    fun hasConnectPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startScan(timeoutMs: Long = 15_000L) {
+        val adapter = bluetoothAdapter
+        if (adapter == null) {
+            _connectionState.value = BleConnectionState.Error("Bluetooth LE hardware is not available on this device.")
+            return
+        }
+        if (!adapter.isEnabled) {
+            _connectionState.value = BleConnectionState.Error("Please enable Bluetooth to scan for your Repi Band.")
+            return
+        }
+        if (!hasScanPermission() || !hasConnectPermission()) {
+            _connectionState.value = BleConnectionState.Error("Bluetooth scan & connect permissions are required.")
+            return
+        }
+
+        val scanner = adapter.bluetoothLeScanner
+        if (scanner == null) {
+            _connectionState.value = BleConnectionState.Error("BLE scanner unavailable.")
+            return
+        }
+
+        stopScan()
+        _discoveredDevices.value = emptyList()
+        _connectionState.value = BleConnectionState.Scanning
+        isScanningInternal = true
+
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
+
+        scanner.startScan(null, settings, scanCallback)
+
+        scanTimeoutJob?.cancel()
+        scanTimeoutJob = scope.launch {
+            delay(timeoutMs)
+            stopScan()
+            if (_connectionState.value is BleConnectionState.Scanning) {
+                _connectionState.value = BleConnectionState.Disconnected
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun stopScan() {
+        scanTimeoutJob?.cancel()
+        scanTimeoutJob = null
+        if (!isScanningInternal) return
+        isScanningInternal = false
+        if (hasScanPermission()) {
+            bluetoothAdapter?.bluetoothLeScanner?.stopScan(scanCallback)
+        }
+        if (_connectionState.value is BleConnectionState.Scanning) {
+            _connectionState.value = BleConnectionState.Disconnected
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun connectToDevice(address: String, displayName: String? = null) {
+        val adapter = bluetoothAdapter
+        if (adapter == null || !adapter.isEnabled) {
+            _connectionState.value = BleConnectionState.Error("Enable Bluetooth before connecting.")
+            return
+        }
+        if (!hasConnectPermission()) {
+            _connectionState.value = BleConnectionState.Error("Bluetooth Connect permission is required.")
+            return
+        }
+
+        stopScan()
+        disconnectInternal(emitDisconnected = false)
+
+        val device: BluetoothDevice = try {
+            adapter.getRemoteDevice(address)
+        } catch (e: IllegalArgumentException) {
+            _connectionState.value = BleConnectionState.Error("Invalid BLE address: $address")
+            return
+        }
+
+        val resolvedName = displayName ?: device.name ?: "Repi Band"
+        activeDeviceName = resolvedName
+        activeDeviceAddress = address
+        _connectionState.value = BleConnectionState.Connecting(resolvedName, address)
+
+        activeGatt = device.connectGatt(
+            context,
+            false,
+            gattCallback,
+            BluetoothDevice.TRANSPORT_LE
+        )
+    }
+
+    @SuppressLint("MissingPermission")
+    fun disconnect() {
+        disconnectInternal(emitDisconnected = true)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun disconnectInternal(emitDisconnected: Boolean) {
+        repiNavChar = null
+        repiHapticChar = null
+        newAlertChar = null
+        immediateAlertChar = null
+        nordicUartRxChar = null
+        batteryChar = null
+        batteryLevel = null
+        lastRssi = null
+        negotiatedMtu = 23
+
+        activeGatt?.let { gatt ->
+            if (hasConnectPermission()) {
+                gatt.disconnect()
+                gatt.close()
+            }
+        }
+        activeGatt = null
+        if (emitDisconnected) {
+            _connectionState.value = BleConnectionState.Disconnected
+        }
+    }
+
+    /**
+     * Sends a structured turn-by-turn navigation instruction to the paired Repi Band.
+     * Falls back gracefully across available GATT channels (RepiNav -> Nordic UART -> SIG Alert Notification)
+     * and records the exact packet in the live packet inspector even when previewing offline.
+     */
+    fun sendNavigationInstruction(
+        packet: RepiBandProtocol.NavigationPacket,
+        formattedDistance: String
+    ) {
+        val binaryFrame = RepiBandProtocol.encodeNavigationPacket(packet)
+        val newAlertFrame = RepiBandProtocol.encodeNewAlertPayload(packet, formattedDistance)
+        val uartFrame = RepiBandProtocol.encodeUartNavFrame(packet, formattedDistance)
+
+        val isConnected = _connectionState.value is BleConnectionState.Connected && activeGatt != null
+
+        if (!isConnected) {
+            appendLog(
+                channelName = "OLED Preview",
+                uuid = RepiBandProtocol.REPI_NAV_CHAR_UUID.toString(),
+                payload = binaryFrame,
+                summary = "${packet.maneuver.shortLabel} ($formattedDistance) • ${packet.streetName}",
+                status = DeliveryStatus.PREVIEW_ONLY
+            )
+            return
+        }
+
+        var dispatchedAny = false
+
+        repiNavChar?.let { char ->
+            writeQueue.trySend(
+                GattWriteRequest(
+                    characteristic = char,
+                    payload = binaryFrame,
+                    channelName = "RepiNav Binary (0xFF01)",
+                    summary = "${packet.maneuver.shortLabel} ($formattedDistance) • ${packet.streetName}"
+                )
+            )
+            dispatchedAny = true
+        }
+
+        newAlertChar?.let { char ->
+            writeQueue.trySend(
+                GattWriteRequest(
+                    characteristic = char,
+                    payload = newAlertFrame,
+                    channelName = "SIG New Alert (0x2A46)",
+                    summary = "$formattedDistance ${packet.maneuver.shortLabel}"
+                )
+            )
+            dispatchedAny = true
+        }
+
+        nordicUartRxChar?.let { char ->
+            writeQueue.trySend(
+                GattWriteRequest(
+                    characteristic = char,
+                    payload = uartFrame,
+                    channelName = "Nordic UART (NUS)",
+                    summary = "UART frame: ${packet.maneuver.shortLabel} $formattedDistance"
+                )
+            )
+            dispatchedAny = true
+        }
+
+        if (!dispatchedAny) {
+            appendLog(
+                channelName = "GATT Fallback",
+                uuid = RepiBandProtocol.REPI_NAV_CHAR_UUID.toString(),
+                payload = binaryFrame,
+                summary = "Band has no writable nav characteristic; logged binary frame",
+                status = DeliveryStatus.FAILED
+            )
+        }
+    }
+
+    /**
+     * Sends a turn-by-turn alert (navigation packet + synchronized wrist vibration signal).
+     */
+    fun sendTurnAlert(
+        packet: RepiBandProtocol.NavigationPacket,
+        formattedDistance: String,
+        vibrationIntensity: Int
+    ) {
+        sendNavigationInstruction(packet, formattedDistance)
+        val pattern = when (packet.alertStage) {
+            RepiBandProtocol.AlertStage.ARRIVED -> RepiBandProtocol.VibrationPattern.ARRIVAL_FANFARE
+            RepiBandProtocol.AlertStage.IMMEDIATE_40M -> RepiBandProtocol.VibrationPattern.URGENT_ALERT
+            else -> packet.maneuver.defaultPattern
+        }
+        if (vibrationIntensity > 0) {
+            sendVibrationSignal(pattern, vibrationIntensity)
+        }
+    }
+
+    /**
+     * Sends an explicit haptic vibration signal to the Repi Band via 0xFF02 or SIG 0x2A06.
+     */
+    fun sendVibrationSignal(
+        pattern: RepiBandProtocol.VibrationPattern,
+        intensity: Int = 2
+    ) {
+        _vibrationPulseEvent.value = System.currentTimeMillis() to pattern
+
+        val hapticPayload = RepiBandProtocol.encodeRepiHapticCommand(pattern, intensity)
+        val sigPayload = RepiBandProtocol.encodeSigAlertLevel(pattern, intensity)
+
+        val isConnected = _connectionState.value is BleConnectionState.Connected && activeGatt != null
+        if (!isConnected) {
+            appendLog(
+                channelName = "Haptic Preview",
+                uuid = RepiBandProtocol.REPI_HAPTIC_CHAR_UUID.toString(),
+                payload = hapticPayload,
+                summary = "${pattern.displayName} (Intensity $intensity)",
+                status = DeliveryStatus.PREVIEW_ONLY
+            )
+            return
+        }
+
+        var dispatched = false
+        repiHapticChar?.let { char ->
+            writeQueue.trySend(
+                GattWriteRequest(
+                    characteristic = char,
+                    payload = hapticPayload,
+                    channelName = "Repi Haptic (0xFF02)",
+                    summary = "${pattern.displayName} • ${pattern.repeatCount}x ${pattern.onDurationMs}ms"
+                )
+            )
+            dispatched = true
+        }
+
+        immediateAlertChar?.let { char ->
+            writeQueue.trySend(
+                GattWriteRequest(
+                    characteristic = char,
+                    payload = sigPayload,
+                    channelName = "Immediate Alert (0x2A06)",
+                    summary = "SIG Alert Level ${sigPayload.first().toInt()} (${pattern.displayName})"
+                )
+            )
+            dispatched = true
+        }
+
+        if (!dispatched) {
+            appendLog(
+                channelName = "Haptic Command",
+                uuid = RepiBandProtocol.ALERT_LEVEL_CHAR_UUID.toString(),
+                payload = hapticPayload,
+                summary = "${pattern.displayName} (no writable haptic service on band)",
+                status = DeliveryStatus.FAILED
+            )
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun refreshSignalAndBattery() {
+        val gatt = activeGatt ?: return
+        if (!hasConnectPermission()) return
+        gatt.readRemoteRssi()
+        batteryChar?.let { gatt.readCharacteristic(it) }
+    }
+
+    fun clearLogs() {
+        _transmissionLogs.value = emptyList()
+    }
+
+    private val scanCallback = object : ScanCallback() {
+        @SuppressLint("MissingPermission")
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            val device = result.device ?: return
+            val address = device.address ?: return
+            val rawName = if (hasConnectPermission()) {
+                result.scanRecord?.deviceName ?: device.name
+            } else {
+                result.scanRecord?.deviceName
+            }
+            val displayName = rawName?.takeIf { it.isNotBlank() } ?: "Unknown BLE Device"
+            val serviceUuids = result.scanRecord?.serviceUuids?.map { it.uuid.toString().substring(4, 8).uppercase() }.orEmpty()
+
+            val lowerName = displayName.lowercase()
+            val hasRepiService = result.scanRecord?.serviceUuids?.any {
+                it.uuid == RepiBandProtocol.REPI_NAV_SERVICE_UUID ||
+                    it.uuid == RepiBandProtocol.ALERT_NOTIFICATION_SERVICE_UUID ||
+                    it.uuid == RepiBandProtocol.IMMEDIATE_ALERT_SERVICE_UUID ||
+                    it.uuid == RepiBandProtocol.NORDIC_UART_SERVICE_UUID
+            } == true
+            val isCandidate = hasRepiService || RepiBandProtocol.CANDIDATE_NAME_PREFIXES.any { lowerName.contains(it) }
+
+            val item = BleDeviceUiModel(
+                address = address,
+                name = displayName,
+                rssi = result.rssi,
+                isRepiCandidate = isCandidate,
+                advertisedServices = serviceUuids
+            )
+
+            _discoveredDevices.update { current ->
+                val filtered = current.filterNot { it.address == address }
+                (filtered + item).sortedWith(
+                    compareByDescending<BleDeviceUiModel> { it.isRepiCandidate }
+                        .thenByDescending { it.rssi }
+                )
+            }
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+            isScanningInternal = false
+            _connectionState.value = BleConnectionState.Error("BLE scan failed (code $errorCode).")
+        }
+    }
+
+    private val gattCallback = object : BluetoothGattCallback() {
+        @SuppressLint("MissingPermission")
+        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            if (status != BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_DISCONNECTED) {
+                disconnectInternal(emitDisconnected = false)
+                _connectionState.value = BleConnectionState.Error("Disconnected from $activeDeviceName (GATT status $status).")
+                return
+            }
+
+            when (newState) {
+                BluetoothProfile.STATE_CONNECTED -> {
+                    _connectionState.value = BleConnectionState.DiscoveringServices(activeDeviceName, activeDeviceAddress)
+                    if (hasConnectPermission()) {
+                        gatt.requestMtu(247)
+                        gatt.discoverServices()
+                        gatt.readRemoteRssi()
+                    }
+                }
+                BluetoothProfile.STATE_DISCONNECTED -> {
+                    disconnectInternal(emitDisconnected = true)
+                }
+            }
+        }
+
+        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                negotiatedMtu = mtu
+                publishConnectedState()
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                _connectionState.value = BleConnectionState.Error("GATT service discovery failed ($status).")
+                return
+            }
+
+            repiNavChar = findChar(gatt, RepiBandProtocol.REPI_NAV_SERVICE_UUID, RepiBandProtocol.REPI_NAV_CHAR_UUID)
+            repiHapticChar = findChar(gatt, RepiBandProtocol.REPI_NAV_SERVICE_UUID, RepiBandProtocol.REPI_HAPTIC_CHAR_UUID)
+            newAlertChar = findChar(gatt, RepiBandProtocol.ALERT_NOTIFICATION_SERVICE_UUID, RepiBandProtocol.NEW_ALERT_CHAR_UUID)
+            immediateAlertChar = findChar(gatt, RepiBandProtocol.IMMEDIATE_ALERT_SERVICE_UUID, RepiBandProtocol.ALERT_LEVEL_CHAR_UUID)
+            nordicUartRxChar = findChar(gatt, RepiBandProtocol.NORDIC_UART_SERVICE_UUID, RepiBandProtocol.NORDIC_UART_RX_CHAR_UUID)
+            batteryChar = findChar(gatt, RepiBandProtocol.BATTERY_SERVICE_UUID, RepiBandProtocol.BATTERY_LEVEL_CHAR_UUID)
+
+            batteryChar?.let {
+                if (hasConnectPermission()) gatt.readCharacteristic(it)
+            }
+
+            publishConnectedState()
+        }
+
+        @Deprecated("Deprecated in API 33")
+        override fun onCharacteristicRead(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int
+        ) {
+            if (status == BluetoothGatt.GATT_SUCCESS && characteristic.uuid == RepiBandProtocol.BATTERY_LEVEL_CHAR_UUID) {
+                @Suppress("DEPRECATION")
+                val value = characteristic.value
+                if (value != null && value.isNotEmpty()) {
+                    batteryLevel = value[0].toInt() and 0xFF
+                    publishConnectedState()
+                }
+            }
+        }
+
+        override fun onCharacteristicRead(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+            status: Int
+        ) {
+            if (status == BluetoothGatt.GATT_SUCCESS && characteristic.uuid == RepiBandProtocol.BATTERY_LEVEL_CHAR_UUID) {
+                if (value.isNotEmpty()) {
+                    batteryLevel = value[0].toInt() and 0xFF
+                    publishConnectedState()
+                }
+            }
+        }
+
+        override fun onCharacteristicWrite(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int
+        ) {
+            writeCompletionSignal?.complete()
+        }
+
+        override fun onReadRemoteRssi(gatt: BluetoothGatt, rssi: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                lastRssi = rssi
+                publishConnectedState()
+            }
+        }
+    }
+
+    private fun publishConnectedState() {
+        val channels = buildList {
+            if (repiNavChar != null) add("RepiNav 0xFF01")
+            if (repiHapticChar != null) add("RepiHaptic 0xFF02")
+            if (newAlertChar != null) add("AlertNotif 0x2A46")
+            if (immediateAlertChar != null) add("ImmediateAlert 0x2A06")
+            if (nordicUartRxChar != null) add("Nordic UART")
+        }.ifEmpty { listOf("Generic GATT") }
+
+        _connectionState.value = BleConnectionState.Connected(
+            deviceName = activeDeviceName,
+            address = activeDeviceAddress,
+            mtu = negotiatedMtu,
+            batteryPercent = batteryLevel,
+            rssi = lastRssi,
+            supportedChannels = channels
+        )
+    }
+
+    private fun findChar(gatt: BluetoothGatt, serviceUuid: UUID, charUuid: UUID): BluetoothGattCharacteristic? {
+        return gatt.getService(serviceUuid)?.getCharacteristic(charUuid)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun writeCharacteristicCompat(
+        gatt: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        payload: ByteArray
+    ): Boolean {
+        val writeType = if ((characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) {
+            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        } else {
+            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            gatt.writeCharacteristic(characteristic, payload, writeType) == BluetoothStatusCodes.SUCCESS
+        } else {
+            @Suppress("DEPRECATION")
+            characteristic.writeType = writeType
+            @Suppress("DEPRECATION")
+            characteristic.value = payload
+            @Suppress("DEPRECATION")
+            gatt.writeCharacteristic(characteristic)
+        }
+    }
+
+    private fun appendLog(
+        channelName: String,
+        uuid: String,
+        payload: ByteArray,
+        summary: String,
+        status: DeliveryStatus
+    ) {
+        val entry = BleTransmissionLog(
+            id = logIdGen.getAndIncrement(),
+            timestampMs = System.currentTimeMillis(),
+            channelName = channelName,
+            characteristicUuid = uuid.take(8).uppercase(),
+            payloadHex = RepiBandProtocol.toHexString(payload),
+            summary = summary,
+            status = status
+        )
+        _transmissionLogs.update { current ->
+            (listOf(entry) + current).take(50)
+        }
+    }
+}

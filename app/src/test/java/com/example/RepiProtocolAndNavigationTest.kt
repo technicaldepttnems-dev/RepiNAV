@@ -1,0 +1,101 @@
+package com.example
+
+import com.example.ble.RepiBandProtocol
+import com.example.navigation.DistanceFormatter
+import com.example.navigation.LatLngPoint
+import com.example.navigation.RoutingRepository
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RepiProtocolAndNavigationTest {
+
+    @Test
+    fun encodeNavigationPacket_includesValidHeaderAndXorChecksum() {
+        val packet = RepiBandProtocol.NavigationPacket(
+            maneuver = RepiBandProtocol.ManeuverType.TURN_RIGHT,
+            distanceMeters = 120,
+            alertStage = RepiBandProtocol.AlertStage.PREPARE_150M,
+            etaMinutes = 8,
+            speedKmh = 40,
+            instructionText = "Turn right onto Nguyen Hue",
+            streetName = "Nguyen Hue"
+        )
+
+        val encoded = RepiBandProtocol.encodeNavigationPacket(packet)
+        assertEquals(0x52.toByte(), encoded[0])
+        assertEquals(0x4E.toByte(), encoded[1])
+        assertEquals(0x01.toByte(), encoded[2])
+        assertEquals(RepiBandProtocol.ManeuverType.TURN_RIGHT.opcode, encoded[3])
+        assertEquals(RepiBandProtocol.AlertStage.PREPARE_150M.code, encoded[4])
+        assertEquals(120.toByte(), encoded[5]) // little-endian low byte
+
+        // Verify XOR checksum matches
+        var xor: Byte = 0
+        for (i in 0 until encoded.size - 1) {
+            xor = (xor.toInt() xor encoded[i].toInt()).toByte()
+        }
+        assertEquals(xor, encoded.last())
+    }
+
+    @Test
+    fun encodeNewAlertPayload_usesNavCategoryAndPrefix() {
+        val packet = RepiBandProtocol.NavigationPacket(
+            maneuver = RepiBandProtocol.ManeuverType.TURN_LEFT,
+            distanceMeters = 85,
+            alertStage = RepiBandProtocol.AlertStage.PREPARE_150M,
+            etaMinutes = 5,
+            speedKmh = 30,
+            instructionText = "Turn left",
+            streetName = "Le Loi"
+        )
+
+        val payload = RepiBandProtocol.encodeNewAlertPayload(packet, "85m")
+        assertEquals(0x05.toByte(), payload[0])
+        assertEquals(0x01.toByte(), payload[1])
+        val text = String(payload.copyOfRange(2, payload.size), Charsets.UTF_8)
+        assertTrue(text.contains("85m"))
+        assertTrue(text.contains("Le Loi"))
+    }
+
+    @Test
+    fun encodeHapticAndSigLevels_respectIntensity() {
+        val hapticOff = RepiBandProtocol.encodeRepiHapticCommand(
+            RepiBandProtocol.VibrationPattern.DOUBLE_PULSE,
+            intensity = 0
+        )
+        assertEquals(0x52.toByte(), hapticOff[0])
+        assertEquals(0x48.toByte(), hapticOff[1])
+        assertEquals(0.toByte(), hapticOff[3]) // repeatCount = 0 when intensity = 0
+
+        val sigHigh = RepiBandProtocol.encodeSigAlertLevel(
+            RepiBandProtocol.VibrationPattern.TRIPLE_PULSE,
+            intensity = 2
+        )
+        assertEquals(0x02.toByte(), sigHigh[0])
+    }
+
+    @Test
+    fun osrmManeuverMapping_andDistanceFormatting_areAccurate() {
+        assertEquals(
+            RepiBandProtocol.ManeuverType.SHARP_LEFT,
+            RoutingRepository.mapOsrmManeuver("turn", "sharp left")
+        )
+        assertEquals(
+            RepiBandProtocol.ManeuverType.ROUNDABOUT,
+            RoutingRepository.mapOsrmManeuver("roundabout", "right")
+        )
+        assertEquals(
+            RepiBandProtocol.ManeuverType.ARRIVE,
+            RoutingRepository.mapOsrmManeuver("arrive", null)
+        )
+
+        assertEquals("150m", DistanceFormatter.format(150, metric = true))
+        assertEquals("1.5 km", DistanceFormatter.format(1500, metric = true))
+
+        val p1 = LatLngPoint(10.7769, 106.7009)
+        val p2 = LatLngPoint(10.7779, 106.7009)
+        val dist = p1.distanceMetersTo(p2)
+        assertTrue(dist in 105.0..118.0)
+    }
+}

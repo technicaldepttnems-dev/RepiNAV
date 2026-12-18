@@ -1,0 +1,433 @@
+package com.example.navigation
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Looper
+import androidx.core.content.ContextCompat
+import com.example.ble.RepiBandBleManager
+import com.example.ble.RepiBandProtocol
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+/**
+ * Turn-by-turn navigation engine that tracks live GPS progress (or steps through a real
+ * OSRM route in simulation preview mode), evaluates distance thresholds, and pushes
+ * maneuver instructions + vibration alerts to the paired Repi Band via BLE.
+ */
+class NavigationEngine(
+    private val context: Context,
+    private val bleManager: RepiBandBleManager,
+    private val routingRepository: RoutingRepository
+) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val fusedLocationClient = LocationServices.getFusedLocationProviderClient(context)
+
+    private val _uiState = MutableStateFlow(NavigationUiState())
+    val uiState: StateFlow<NavigationUiState> = _uiState.asStateFlow()
+
+    private var simulationJob: Job? = null
+    private var locationUpdatesActive = false
+
+    // Alert deduplication keys: "stepIndex:AlertStage"
+    private val triggeredAlerts = mutableSetOf<String>()
+    private var lastTelemetryPushMs: Long = 0L
+
+    private var useMetricUnits: Boolean = true
+    private var preTurnThresholdMeters: Int = 150
+    private var vibrationIntensity: Int = 2
+
+    fun updatePreferences(
+        metric: Boolean,
+        preTurnMeters: Int,
+        vibIntensity: Int
+    ) {
+        useMetricUnits = metric
+        preTurnThresholdMeters = preTurnMeters
+        vibrationIntensity = vibIntensity
+    }
+
+    fun hasLocationPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startLocationTracking() {
+        if (!hasLocationPermission()) {
+            _uiState.update { it.copy(gpsStatusText = "Location permission needed for live GPS") }
+            return
+        }
+        if (locationUpdatesActive) return
+        locationUpdatesActive = true
+
+        fusedLocationClient.lastLocation.addOnSuccessListener { loc ->
+            if (loc != null) {
+                val pt = LatLngPoint(loc.latitude, loc.longitude)
+                _uiState.update {
+                    it.copy(
+                        currentLocation = pt,
+                        gpsStatusText = "GPS ready (${String.format("%.4f, %.4f", pt.lat, pt.lng)})"
+                    )
+                }
+            }
+        }
+
+        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L)
+            .setMinUpdateDistanceMeters(3f)
+            .build()
+
+        fusedLocationClient.requestLocationUpdates(request, locationCallback, Looper.getMainLooper())
+    }
+
+    fun stopLocationTracking() {
+        if (!locationUpdatesActive) return
+        locationUpdatesActive = false
+        fusedLocationClient.removeLocationUpdates(locationCallback)
+    }
+
+    private val locationCallback = object : LocationCallback() {
+        override fun onLocationResult(result: LocationResult) {
+            val loc = result.lastLocation ?: return
+            val point = LatLngPoint(loc.latitude, loc.longitude)
+            val speedKmh = if (loc.hasSpeed()) (loc.speed * 3.6f).roundToInt() else 0
+
+            _uiState.update {
+                it.copy(
+                    currentLocation = point,
+                    currentSpeedKmh = if (it.isSimulating) it.currentSpeedKmh else speedKmh,
+                    gpsStatusText = "Live GPS (${String.format("%.4f, %.4f", point.lat, point.lng)})"
+                )
+            }
+
+            if (_uiState.value.isNavigating && !_uiState.value.isSimulating) {
+                processGpsProgress(point, speedKmh)
+            }
+        }
+    }
+
+    suspend fun planRoute(
+        origin: LatLngPoint,
+        originName: String,
+        destination: LatLngPoint,
+        destinationName: String,
+        profile: String
+    ): Result<ActiveRoute> {
+        _uiState.update { it.copy(isLoadingRoute = true, errorMessage = null) }
+        val result = routingRepository.fetchRoute(origin, originName, destination, destinationName, profile)
+        result.onSuccess { route ->
+            val firstStep = route.steps.firstOrNull()
+            val secondStep = route.steps.getOrNull(1)
+            val nextTarget = secondStep ?: firstStep
+            _uiState.update {
+                it.copy(
+                    activeRoute = route,
+                    currentStepIndex = 0,
+                    currentManeuver = nextTarget?.maneuver ?: RepiBandProtocol.ManeuverType.STRAIGHT,
+                    currentInstruction = nextTarget?.instruction ?: "Route ready",
+                    currentStreet = nextTarget?.streetName ?: destinationName,
+                    distanceToNextTurnMeters = (firstStep?.distanceMeters ?: route.totalDistanceMeters).roundToInt(),
+                    remainingDistanceMeters = route.totalDistanceMeters.roundToInt(),
+                    etaMinutes = (route.totalDurationSeconds / 60.0).roundToInt().coerceAtLeast(1),
+                    nextStepPreview = route.steps.getOrNull(2),
+                    alertStage = RepiBandProtocol.AlertStage.CRUISE,
+                    isLoadingRoute = false,
+                    errorMessage = null
+                )
+            }
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(
+                    isLoadingRoute = false,
+                    errorMessage = err.message ?: "Failed to fetch turn-by-turn route."
+                )
+            }
+        }
+        return result
+    }
+
+    fun startNavigation(simulateRoute: Boolean) {
+        val route = _uiState.value.activeRoute ?: return
+        simulationJob?.cancel()
+        triggeredAlerts.clear()
+
+        if (route.steps.isEmpty()) return
+
+        _uiState.update {
+            it.copy(
+                isNavigating = true,
+                isSimulating = simulateRoute,
+                currentStepIndex = 0,
+                errorMessage = null
+            )
+        }
+
+        // Push initial departure instruction to Repi Band
+        val firstDisplayStep = route.steps.getOrNull(1) ?: route.steps.first()
+        val initialDist = route.steps.first().distanceMeters.roundToInt().coerceAtLeast(10)
+        val initialEta = (route.totalDurationSeconds / 60.0).roundToInt().coerceAtLeast(1)
+
+        val startPacket = RepiBandProtocol.NavigationPacket(
+            maneuver = firstDisplayStep.maneuver,
+            distanceMeters = initialDist,
+            alertStage = RepiBandProtocol.AlertStage.CRUISE,
+            etaMinutes = initialEta,
+            speedKmh = if (simulateRoute) 42 else _uiState.value.currentSpeedKmh,
+            instructionText = firstDisplayStep.instruction,
+            streetName = firstDisplayStep.streetName
+        )
+        bleManager.sendTurnAlert(
+            packet = startPacket,
+            formattedDistance = DistanceFormatter.format(initialDist, useMetricUnits),
+            vibrationIntensity = vibrationIntensity
+        )
+
+        if (simulateRoute) {
+            runRouteSimulation(route)
+        } else {
+            startLocationTracking()
+        }
+    }
+
+    fun stopNavigation() {
+        simulationJob?.cancel()
+        simulationJob = null
+        triggeredAlerts.clear()
+        _uiState.update {
+            it.copy(
+                isNavigating = false,
+                isSimulating = false,
+                alertStage = RepiBandProtocol.AlertStage.CRUISE,
+                currentSpeedKmh = 0
+            )
+        }
+    }
+
+    fun resendCurrentInstructionToBand() {
+        val state = _uiState.value
+        val packet = RepiBandProtocol.NavigationPacket(
+            maneuver = state.currentManeuver,
+            distanceMeters = state.distanceToNextTurnMeters,
+            alertStage = state.alertStage,
+            etaMinutes = state.etaMinutes,
+            speedKmh = state.currentSpeedKmh,
+            instructionText = state.currentInstruction,
+            streetName = state.currentStreet
+        )
+        bleManager.sendTurnAlert(
+            packet = packet,
+            formattedDistance = DistanceFormatter.format(state.distanceToNextTurnMeters, useMetricUnits),
+            vibrationIntensity = vibrationIntensity
+        )
+    }
+
+    private fun processGpsProgress(userPoint: LatLngPoint, speedKmh: Int) {
+        val route = _uiState.value.activeRoute ?: return
+        var stepIdx = _uiState.value.currentStepIndex
+        if (stepIdx >= route.steps.size) return
+
+        // The upcoming maneuver is at stepIdx + 1 (or stepIdx if last step)
+        val upcomingStep = route.steps.getOrNull(stepIdx + 1) ?: route.steps[stepIdx]
+        var distToTurn = userPoint.distanceMetersTo(upcomingStep.maneuverLocation).roundToInt()
+
+        // Advance step when within 25m of upcoming maneuver point
+        if (distToTurn <= 25 && stepIdx < route.steps.lastIndex) {
+            stepIdx++
+            if (stepIdx >= route.steps.lastIndex) {
+                triggerArrival(route, speedKmh)
+                return
+            }
+        }
+
+        val activeUpcoming = route.steps.getOrNull(stepIdx + 1) ?: route.steps[stepIdx]
+        distToTurn = userPoint.distanceMetersTo(activeUpcoming.maneuverLocation).roundToInt()
+
+        val remainingDist = distToTurn + route.steps.drop(stepIdx + 1).sumOf { it.distanceMeters }.roundToInt()
+        val remainingSec = route.steps.drop(stepIdx).sumOf { it.durationSeconds }
+        val etaMin = (remainingSec / 60.0).roundToInt().coerceAtLeast(1)
+
+        val stage = resolveAlertStage(distToTurn)
+
+        _uiState.update {
+            it.copy(
+                currentStepIndex = stepIdx,
+                currentManeuver = activeUpcoming.maneuver,
+                currentInstruction = activeUpcoming.instruction,
+                currentStreet = activeUpcoming.streetName,
+                distanceToNextTurnMeters = distToTurn,
+                remainingDistanceMeters = remainingDist,
+                etaMinutes = etaMin,
+                currentSpeedKmh = speedKmh,
+                alertStage = stage,
+                nextStepPreview = route.steps.getOrNull(stepIdx + 2)
+            )
+        }
+
+        dispatchStepAlertsIfNeeded(
+            stepIdx = stepIdx,
+            step = activeUpcoming,
+            distToTurn = distToTurn,
+            etaMin = etaMin,
+            speedKmh = speedKmh,
+            stage = stage
+        )
+    }
+
+    private fun runRouteSimulation(route: ActiveRoute) {
+        simulationJob = scope.launch {
+            val steps = route.steps
+            var remainingTotal = route.totalDistanceMeters.roundToInt()
+            var remainingSec = route.totalDurationSeconds
+
+            for (idx in 0 until steps.lastIndex) {
+                val legDistance = steps[idx].distanceMeters.roundToInt().coerceAtLeast(60)
+                val upcoming = steps[idx + 1]
+                val nextAfter = steps.getOrNull(idx + 2)
+
+                // Step countdown milestones along the real OSRM step
+                val checkpoints = buildList {
+                    add(legDistance)
+                    if (legDistance > 480) add(450)
+                    if (legDistance > preTurnThresholdMeters + 30) add(preTurnThresholdMeters)
+                    if (legDistance > 60) add(35)
+                }.distinct().sortedDescending()
+
+                var prevCheckpoint = legDistance
+                for (dist in checkpoints) {
+                    val delta = (prevCheckpoint - dist).coerceAtLeast(0)
+                    remainingTotal = (remainingTotal - delta).coerceAtLeast(0)
+                    remainingSec = (remainingSec - (delta / 11.5)).coerceAtLeast(15.0)
+                    prevCheckpoint = dist
+
+                    val etaMin = (remainingSec / 60.0).roundToInt().coerceAtLeast(1)
+                    val stage = resolveAlertStage(dist)
+                    val simSpeed = when (route.profile) {
+                        "foot" -> 5
+                        "bike" -> 19
+                        else -> if (dist <= 40) 24 else 44
+                    }
+
+                    _uiState.update {
+                        it.copy(
+                            currentStepIndex = idx,
+                            currentManeuver = upcoming.maneuver,
+                            currentInstruction = upcoming.instruction,
+                            currentStreet = upcoming.streetName,
+                            distanceToNextTurnMeters = dist,
+                            remainingDistanceMeters = remainingTotal,
+                            etaMinutes = etaMin,
+                            currentSpeedKmh = simSpeed,
+                            alertStage = stage,
+                            nextStepPreview = nextAfter
+                        )
+                    }
+
+                    dispatchStepAlertsIfNeeded(
+                        stepIdx = idx,
+                        step = upcoming,
+                        distToTurn = dist,
+                        etaMin = etaMin,
+                        speedKmh = simSpeed,
+                        stage = stage
+                    )
+                    delay(1700L)
+                }
+            }
+
+            triggerArrival(route, 0)
+        }
+    }
+
+    private fun triggerArrival(route: ActiveRoute, speedKmh: Int) {
+        val arriveStep = route.steps.lastOrNull()
+        val packet = RepiBandProtocol.NavigationPacket(
+            maneuver = RepiBandProtocol.ManeuverType.ARRIVE,
+            distanceMeters = 0,
+            alertStage = RepiBandProtocol.AlertStage.ARRIVED,
+            etaMinutes = 0,
+            speedKmh = speedKmh,
+            instructionText = arriveStep?.instruction ?: "Arrived at ${route.destinationName}",
+            streetName = route.destinationName
+        )
+
+        _uiState.update {
+            it.copy(
+                currentManeuver = RepiBandProtocol.ManeuverType.ARRIVE,
+                currentInstruction = "Arrived at ${route.destinationName}",
+                currentStreet = route.destinationName,
+                distanceToNextTurnMeters = 0,
+                remainingDistanceMeters = 0,
+                etaMinutes = 0,
+                alertStage = RepiBandProtocol.AlertStage.ARRIVED,
+                nextStepPreview = null,
+                isNavigating = false,
+                isSimulating = false
+            )
+        }
+
+        bleManager.sendTurnAlert(
+            packet = packet,
+            formattedDistance = DistanceFormatter.format(0, useMetricUnits),
+            vibrationIntensity = vibrationIntensity
+        )
+    }
+
+    private fun resolveAlertStage(distMeters: Int): RepiBandProtocol.AlertStage {
+        return when {
+            distMeters <= 40 -> RepiBandProtocol.AlertStage.IMMEDIATE_40M
+            distMeters <= preTurnThresholdMeters -> RepiBandProtocol.AlertStage.PREPARE_150M
+            distMeters <= 500 -> RepiBandProtocol.AlertStage.ADVANCE_500M
+            else -> RepiBandProtocol.AlertStage.CRUISE
+        }
+    }
+
+    private fun dispatchStepAlertsIfNeeded(
+        stepIdx: Int,
+        step: RouteStep,
+        distToTurn: Int,
+        etaMin: Int,
+        speedKmh: Int,
+        stage: RepiBandProtocol.AlertStage
+    ) {
+        val packet = RepiBandProtocol.NavigationPacket(
+            maneuver = step.maneuver,
+            distanceMeters = distToTurn,
+            alertStage = stage,
+            etaMinutes = etaMin,
+            speedKmh = speedKmh,
+            instructionText = step.instruction,
+            streetName = step.streetName
+        )
+        val formattedDist = DistanceFormatter.format(distToTurn, useMetricUnits)
+        val key = "$stepIdx:${stage.name}"
+
+        if (stage != RepiBandProtocol.AlertStage.CRUISE && triggeredAlerts.add(key)) {
+            bleManager.sendTurnAlert(packet, formattedDist, vibrationIntensity)
+            lastTelemetryPushMs = System.currentTimeMillis()
+        } else {
+            val now = System.currentTimeMillis()
+            if (now - lastTelemetryPushMs >= 1500L) {
+                bleManager.sendNavigationInstruction(packet, formattedDist)
+                lastTelemetryPushMs = now
+            }
+        }
+    }
+}

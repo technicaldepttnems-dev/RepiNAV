@@ -1,0 +1,769 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DirectionsBike
+import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BluetoothConnected
+import androidx.compose.material.icons.rounded.BluetoothSearching
+import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Navigation
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ble.BleConnectionState
+import com.example.ble.RepiBandProtocol
+import com.example.navigation.DistanceFormatter
+import com.example.ui.RepiNavViewModel
+import com.example.ui.components.BandOledPreview
+import com.example.ui.components.ManeuverGlyph
+import kotlin.math.roundToInt
+
+@Composable
+fun CockpitScreen(
+    viewModel: RepiNavViewModel,
+    onNavigateToDevices: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+
+    val bleState by viewModel.bleState.collectAsStateWithLifecycle()
+    val navState by viewModel.navState.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val pulseEvent by viewModel.vibrationPulseEvent.collectAsStateWithLifecycle()
+
+    val destQuery by viewModel.destinationQuery.collectAsStateWithLifecycle()
+    val originQuery by viewModel.originQuery.collectAsStateWithLifecycle()
+    val destResults by viewModel.destinationResults.collectAsStateWithLifecycle()
+    val originResults by viewModel.originResults.collectAsStateWithLifecycle()
+    val isSearching by viewModel.isSearchingPlaces.collectAsStateWithLifecycle()
+    val searchError by viewModel.searchError.collectAsStateWithLifecycle()
+    val selectedOrigin by viewModel.selectedOrigin.collectAsStateWithLifecycle()
+
+    var showCustomOriginField by remember { mutableStateOf(false) }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            viewModel.onLocationPermissionGranted()
+        } else {
+            Toast.makeText(
+                context,
+                "Location permission denied. You can still enter a start address and simulate.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 680.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // 1. Top Header + BLE Status Pill
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "RepiNav Cockpit",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = navState.gpsStatusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    val connected = bleState as? BleConnectionState.Connected
+                    Surface(
+                        onClick = onNavigateToDevices,
+                        shape = RoundedCornerShape(24.dp),
+                        color = if (connected != null) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (connected != null) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.outline
+                            }
+                        ),
+                        modifier = Modifier.testTag("ble_status_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (connected != null) {
+                                    Icons.Rounded.BluetoothConnected
+                                } else {
+                                    Icons.Rounded.BluetoothSearching
+                                },
+                                contentDescription = "BLE link",
+                                tint = if (connected != null) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (connected != null) {
+                                    connected.batteryPercent?.let { "${connected.deviceName} · $it%" }
+                                        ?: connected.deviceName
+                                } else {
+                                    "Pair Band"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (connected != null) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Live Repi Band AMOLED Wrist Preview
+            item {
+                BandOledPreview(
+                    navState = navState,
+                    bleState = bleState,
+                    vibrationPulseEvent = pulseEvent,
+                    useMetricUnits = prefs.useMetricUnits
+                )
+            }
+
+            // 3. Route Planner & Destination Search Card
+            item {
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Turn-by-Turn Route",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (!viewModel.navigationEngine.hasLocationPermission()) {
+                                    TextButton(
+                                        onClick = {
+                                            locationPermissionLauncher.launch(
+                                                arrayOf(
+                                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                                )
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("grant_gps_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.GpsFixed,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Enable GPS")
+                                    }
+                                }
+                                TextButton(
+                                    onClick = { showCustomOriginField = !showCustomOriginField },
+                                    modifier = Modifier.testTag("toggle_origin_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MyLocation,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(if (showCustomOriginField) "Use GPS" else "Set Start")
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(visible = showCustomOriginField) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedTextField(
+                                    value = originQuery,
+                                    onValueChange = { viewModel.updateOriginQuery(it) },
+                                    label = { Text("Start address (optional)") },
+                                    placeholder = { Text("e.g., Ben Thanh Market") },
+                                    singleLine = true,
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.MyLocation, contentDescription = null)
+                                    },
+                                    trailingIcon = {
+                                        if (originQuery.isNotEmpty()) {
+                                            IconButton(onClick = { viewModel.clearCustomOrigin() }) {
+                                                Icon(Icons.Rounded.Clear, contentDescription = "Clear origin")
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("origin_input")
+                                )
+
+                                originResults.forEach { place ->
+                                    Surface(
+                                        onClick = {
+                                            viewModel.selectOrigin(place)
+                                            focusManager.clearFocus()
+                                        },
+                                        shape = MaterialTheme.shapes.small,
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = place.displayName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(12.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = destQuery,
+                            onValueChange = { viewModel.updateDestinationQuery(it) },
+                            label = { Text("Destination") },
+                            placeholder = { Text("Search city, landmark, or street") },
+                            singleLine = true,
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Search, contentDescription = null)
+                            },
+                            trailingIcon = {
+                                if (isSearching) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else if (destQuery.isNotEmpty()) {
+                                    IconButton(onClick = { viewModel.updateDestinationQuery("") }) {
+                                        Icon(Icons.Rounded.Clear, contentDescription = "Clear destination")
+                                    }
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    focusManager.clearFocus()
+                                    viewModel.calculateRoute()
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("destination_input")
+                        )
+
+                        if (destResults.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                destResults.forEachIndexed { idx, place ->
+                                    Surface(
+                                        onClick = {
+                                            viewModel.selectDestination(place)
+                                            focusManager.clearFocus()
+                                            viewModel.calculateRoute(fallbackToSearchFirst = false)
+                                        },
+                                        shape = MaterialTheme.shapes.small,
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("dest_result_$idx")
+                                    ) {
+                                        Text(
+                                            text = place.displayName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Travel mode chips
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val profiles = listOf(
+                                Triple("driving", "Drive", Icons.Rounded.DirectionsCar),
+                                Triple("cycling", "Cycle", Icons.AutoMirrored.Rounded.DirectionsBike),
+                                Triple("walking", "Walk", Icons.AutoMirrored.Rounded.DirectionsWalk)
+                            )
+                            profiles.forEach { (id, label, icon) ->
+                                FilterChip(
+                                    selected = prefs.travelProfile == id,
+                                    onClick = { viewModel.setTravelProfile(id) },
+                                    label = { Text(label) },
+                                    leadingIcon = {
+                                        Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                    modifier = Modifier.testTag("profile_chip_$id")
+                                )
+                            }
+                        }
+
+                        searchError?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        navState.errorMessage?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+
+                        // Route Calculation & Launch Row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                    viewModel.calculateRoute()
+                                },
+                                enabled = !navState.isLoadingRoute,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("find_route_button")
+                            ) {
+                                if (navState.isLoadingRoute) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                } else {
+                                    Icon(Icons.Rounded.Navigation, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Compute Route")
+                                }
+                            }
+
+                            if (navState.activeRoute != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val intent = viewModel.buildGoogleMapsIntent()
+                                        if (intent != null) {
+                                            try {
+                                                context.startActivity(intent)
+                                            } catch (_: ActivityNotFoundException) {
+                                                Toast.makeText(
+                                                    context,
+                                                    "Google Maps app not installed",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("open_maps_button")
+                                ) {
+                                    Icon(Icons.Rounded.Map, contentDescription = "Open in Maps", modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Maps")
+                                }
+                            }
+                        }
+
+                        if (selectedOrigin == null && navState.currentLocation == null) {
+                            Text(
+                                text = "Tip: If GPS is unavailable indoors, tap \"Set Start\" to choose an origin city/street.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4. Active Route & Turn-by-Turn Sync HUD
+            navState.activeRoute?.let { route ->
+                item {
+                    val stageBorder = when (navState.alertStage) {
+                        RepiBandProtocol.AlertStage.IMMEDIATE_40M -> MaterialTheme.colorScheme.tertiary
+                        RepiBandProtocol.AlertStage.ARRIVED -> MaterialTheme.colorScheme.secondary
+                        else -> MaterialTheme.colorScheme.primary
+                    }
+
+                    Card(
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer
+                        ),
+                        border = BorderStroke(1.5.dp, stageBorder.copy(alpha = 0.7f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${route.originName} → ${route.destinationName}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val remText = DistanceFormatter.format(
+                                        navState.remainingDistanceMeters,
+                                        prefs.useMetricUnits
+                                    )
+                                    Text(
+                                        text = "$remText remaining · ${navState.etaMinutes} min ETA · ${navState.currentSpeedKmh} km/h",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                if (navState.isSimulating) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.tertiaryContainer
+                                    ) {
+                                        Text(
+                                            text = "SIMULATION",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                            // Current maneuver spotlight
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = stageBorder.copy(alpha = 0.16f),
+                                    modifier = Modifier.size(64.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        ManeuverGlyph(
+                                            maneuver = navState.currentManeuver,
+                                            tint = stageBorder,
+                                            modifier = Modifier.size(38.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = DistanceFormatter.format(
+                                            navState.distanceToNextTurnMeters,
+                                            prefs.useMetricUnits
+                                        ),
+                                        style = MaterialTheme.typography.displayMedium,
+                                        color = stageBorder,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = navState.currentInstruction,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    navState.nextStepPreview?.let { thenStep ->
+                                        Text(
+                                            text = "Then: ${thenStep.maneuver.shortLabel} (${thenStep.streetName})",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Navigation & Band Push Controls
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (!navState.isNavigating) {
+                                    Button(
+                                        onClick = { viewModel.startNavigation(simulate = false) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("start_gps_nav_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Navigation, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Start GPS")
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { viewModel.startNavigation(simulate = true) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("simulate_nav_button")
+                                    ) {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Simulate")
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = { viewModel.stopNavigation() },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.error
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("stop_nav_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("End Route")
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { viewModel.resendCurrentInstruction() },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("push_to_band_button")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Push to Band")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.sendVibrationSignal(
+                                            navState.currentManeuver.defaultPattern
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("buzz_band_button")
+                                ) {
+                                    Icon(Icons.Rounded.Vibration, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Buzz Band")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Upcoming Steps List (Tap any step to push directly to Repi Band)
+                item {
+                    Text(
+                        text = "Turn-by-Turn Steps (Tap to Push to Band)",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+
+                itemsIndexed(route.steps, key = { idx, step -> "${idx}_${step.streetName}" }) { idx, step ->
+                    val isCurrent = idx == navState.currentStepIndex
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = if (isCurrent) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.sendStepPreviewToBand(step) }
+                            .testTag("route_step_$idx")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ManeuverGlyph(
+                                maneuver = step.maneuver,
+                                tint = if (isCurrent) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = step.instruction,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = DistanceFormatter.format(
+                                        step.distanceMeters.roundToInt(),
+                                        prefs.useMetricUnits
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = "Send step to Repi Band",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

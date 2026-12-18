@@ -1,0 +1,8 @@
+{
+  "name": "Remix RepiNav",
+  "description": "Turn-by-turn navigation companion and BLE telemetry sync for Repi Band smartwatches.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
