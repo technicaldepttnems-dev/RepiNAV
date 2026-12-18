@@ -63,6 +63,8 @@ data class NavigationUiState(
     val speedLimitRoadName: String? = null,
     val isOverSpeedLimit: Boolean = false,
     val nearbyCameras: List<TrafficCameraHazard> = emptyList(),
+    val routeCameras: List<TrafficCameraHazard> = emptyList(),
+    val routeSpeedSigns: List<RouteSpeedSign> = emptyList(),
     val nearestCamera: TrafficCameraHazard? = null,
     val nearestCameraDistanceMeters: Int? = null,
     val isFetchingHazards: Boolean = false,
@@ -74,7 +76,10 @@ data class NavigationUiState(
     val currentLocation: LatLngPoint? = null,
     val gpsStatusText: String = "Waiting for GPS",
     val errorMessage: String? = null
-)
+) {
+    val allCameras: List<TrafficCameraHazard>
+        get() = (routeCameras + nearbyCameras).distinctBy { it.id }
+}
 
 object DistanceFormatter {
     fun format(meters: Int, metric: Boolean): String {

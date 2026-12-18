@@ -1,12 +1,17 @@
 package com.example.ui.components
 
 import android.graphics.BitmapFactory
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,12 +28,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -44,15 +52,19 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -60,7 +72,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -73,6 +87,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.navigation.ActiveRoute
 import com.example.navigation.LatLngPoint
 import com.example.navigation.PlaceSearchResult
+import com.example.navigation.RouteSpeedSign
 import com.example.navigation.TrafficCameraHazard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -82,11 +97,15 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sinh
 import kotlin.math.tan
 
@@ -95,8 +114,14 @@ enum class MapPickTarget {
     DESTINATION
 }
 
+private data class SelectedMapMarker(
+    val isCamera: Boolean,
+    val title: String,
+    val subtitle: String
+)
+
 private object OsmTileLoader {
-    private val cache = LruCache<String, ImageBitmap>(180)
+    private val cache = LruCache<String, ImageBitmap>(260)
     private val inFlight = mutableSetOf<String>()
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -135,37 +160,59 @@ private object OsmTileLoader {
     }
 }
 
-private fun latLngToWorldPx(lat: Double, lng: Double, zoom: Int): Offset {
-    val tileSize = 256.0
-    val scale = (1 shl zoom) * tileSize
+private fun worldScale(zoom: Float): Double = 2.0.pow(zoom.toDouble()) * 256.0
+
+private fun latLngToWorldPx(lat: Double, lng: Double, zoom: Float): Offset {
+    val scale = worldScale(zoom)
     val x = ((lng + 180.0) / 360.0) * scale
     val latRad = Math.toRadians(lat.coerceIn(-85.0511, 85.0511))
     val y = ((1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) / 2.0) * scale
     return Offset(x.toFloat(), y.toFloat())
 }
 
-private fun worldPxToLatLng(worldX: Double, worldY: Double, zoom: Int): LatLngPoint {
-    val tileSize = 256.0
-    val scale = (1 shl zoom) * tileSize
-    val lng = (worldX / scale) * 360.0 - 180.0
+private fun worldPxToLatLng(worldX: Double, worldY: Double, zoom: Float): LatLngPoint {
+    val scale = worldScale(zoom)
+    val lng = ((worldX / scale) * 360.0 - 180.0).coerceIn(-180.0, 180.0)
     val n = PI - (2.0 * PI * worldY) / scale
-    val lat = Math.toDegrees(atan(sinh(n)))
-    return LatLngPoint(lat.coerceIn(-85.0, 85.0), lng.coerceIn(-180.0, 180.0))
+    val lat = Math.toDegrees(atan(sinh(n))).coerceIn(-85.0, 85.0)
+    return LatLngPoint(lat, lng)
+}
+
+fun fitRouteCamera(points: List<LatLngPoint>): Pair<LatLngPoint, Float> {
+    if (points.isEmpty()) return LatLngPoint(10.7769, 106.7009) to 14f
+    if (points.size == 1) return points.first() to 15f
+
+    var minLat = Double.MAX_VALUE
+    var maxLat = -Double.MAX_VALUE
+    var minLng = Double.MAX_VALUE
+    var maxLng = -Double.MAX_VALUE
+    for (p in points) {
+        if (p.lat < minLat) minLat = p.lat
+        if (p.lat > maxLat) maxLat = p.lat
+        if (p.lng < minLng) minLng = p.lng
+        if (p.lng > maxLng) maxLng = p.lng
+    }
+    val center = LatLngPoint((minLat + maxLat) / 2.0, (minLng + maxLng) / 2.0)
+    val spanDeg = maxOf(maxLat - minLat, maxLng - minLng).coerceAtLeast(0.002)
+    val estimatedZoom = (15.8 - ln(spanDeg / 0.004) / ln(2.0)).toFloat().coerceIn(6f, 16.5f)
+    return center to estimatedZoom
 }
 
 @Composable
 fun InteractiveRouteMap(
     center: LatLngPoint,
-    zoom: Int,
+    zoom: Float,
     onCenterChanged: (LatLngPoint) -> Unit,
-    onZoomChanged: (Int) -> Unit,
+    onZoomChanged: (Float) -> Unit,
     currentGps: LatLngPoint?,
     originPoint: LatLngPoint?,
     destinationPoint: LatLngPoint?,
     activeRoute: ActiveRoute?,
     cameras: List<TrafficCameraHazard>,
+    speedSigns: List<RouteSpeedSign> = emptyList(),
     onMapTapped: ((LatLngPoint) -> Unit)? = null,
     onExpandPicker: (() -> Unit)? = null,
+    onFitRoute: (() -> Unit)? = null,
     showCenterDropPin: Boolean = false,
     pinColor: Color = Color(0xFFE53935),
     modifier: Modifier = Modifier
@@ -174,6 +221,37 @@ fun InteractiveRouteMap(
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var tileTick by remember { mutableIntStateOf(0) }
     val requestedKeys = remember { mutableSetOf<String>() }
+    var selectedMarker by remember { mutableStateOf<SelectedMapMarker?>(null) }
+
+    // Always keep fresh state inside pointerInput without restarting gesture detector mid-drag
+    val currentCenter by rememberUpdatedState(center)
+    val currentZoom by rememberUpdatedState(zoom)
+    val latestOnCenterChanged by rememberUpdatedState(onCenterChanged)
+    val latestOnZoomChanged by rememberUpdatedState(onZoomChanged)
+    val latestOnMapTapped by rememberUpdatedState(onMapTapped)
+    val latestCameras by rememberUpdatedState(cameras)
+    val latestSigns by rememberUpdatedState(speedSigns)
+    val latestCanvasSize by rememberUpdatedState(canvasSize)
+
+    var lastTapTimeMs by remember { mutableStateOf(0L) }
+    var lastTapOffset by remember { mutableStateOf(Offset.Zero) }
+
+    val signTextPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.BLACK
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textSize = 24f
+        }
+    }
+    val camBadgeTextPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textSize = 20f
+        }
+    }
 
     Box(
         modifier = modifier
@@ -184,22 +262,163 @@ fun InteractiveRouteMap(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(zoom, canvasSize) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        val centerPx = latLngToWorldPx(center.lat, center.lng, zoom)
-                        val nextPxX = centerPx.x - dragAmount.x
-                        val nextPxY = centerPx.y - dragAmount.y
-                        onCenterChanged(worldPxToLatLng(nextPxX.toDouble(), nextPxY.toDouble(), zoom))
-                    }
-                }
-                .pointerInput(zoom, canvasSize, onMapTapped) {
-                    if (onMapTapped != null) {
-                        detectTapGestures { tapOffset ->
-                            val centerPx = latLngToWorldPx(center.lat, center.lng, zoom)
-                            val worldX = centerPx.x - (size.width / 2f) + tapOffset.x
-                            val worldY = centerPx.y - (size.height / 2f) + tapOffset.y
-                            onMapTapped(worldPxToLatLng(worldX.toDouble(), worldY.toDouble(), zoom))
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val firstDown = awaitFirstDown(requireUnconsumed = false)
+                        val downPos = firstDown.position
+                        var pastTouchSlop = false
+                        var totalPan = Offset.Zero
+                        var prevZoom = currentZoom
+                        var prevCenter = currentCenter
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val anyPressed = event.changes.any { it.pressed }
+                            if (!anyPressed) {
+                                // Pointer released cleanly
+                                if (!pastTouchSlop) {
+                                    val tapNow = System.currentTimeMillis()
+                                    val isDoubleTap = (tapNow - lastTapTimeMs) < 280L &&
+                                        hypot(
+                                            (downPos.x - lastTapOffset.x).toDouble(),
+                                            (downPos.y - lastTapOffset.y).toDouble()
+                                        ) < 60.0
+
+                                    val w = latestCanvasSize.width.toFloat()
+                                    val h = latestCanvasSize.height.toFloat()
+
+                                    if (isDoubleTap && w > 0f && h > 0f) {
+                                        lastTapTimeMs = 0L
+                                        val zOld = currentZoom
+                                        val zNew = (zOld + 1.25f).coerceIn(4f, 19f)
+                                        val cOld = latLngToWorldPx(currentCenter.lat, currentCenter.lng, zOld)
+                                        val tapWorldOld = Offset(cOld.x - w / 2f + downPos.x, cOld.y - h / 2f + downPos.y)
+                                        val ratio = 2.0.pow((zNew - zOld).toDouble()).toFloat()
+                                        val nextCenterPx = Offset(
+                                            tapWorldOld.x * ratio - (downPos.x - w / 2f),
+                                            tapWorldOld.y * ratio - (downPos.y - h / 2f)
+                                        )
+                                        latestOnZoomChanged(zNew)
+                                        latestOnCenterChanged(
+                                            worldPxToLatLng(nextCenterPx.x.toDouble(), nextCenterPx.y.toDouble(), zNew)
+                                        )
+                                    } else {
+                                        lastTapTimeMs = tapNow
+                                        lastTapOffset = downPos
+                                        if (w > 0f && h > 0f) {
+                                            val z = currentZoom
+                                            val centerWorld = latLngToWorldPx(currentCenter.lat, currentCenter.lng, z)
+                                            val topLeftX = centerWorld.x - w / 2f
+                                            val topLeftY = centerWorld.y - h / 2f
+
+                                            // Check if user tapped a Camera or Speed Sign marker
+                                            var hitMarker: SelectedMapMarker? = null
+                                            var bestDist = 44.dp.toPx()
+
+                                            for (cam in latestCameras) {
+                                                val p = latLngToWorldPx(cam.location.lat, cam.location.lng, z)
+                                                val sx = p.x - topLeftX
+                                                val sy = p.y - topLeftY
+                                                val d = hypot((downPos.x - sx).toDouble(), (downPos.y - sy).toDouble()).toFloat()
+                                                if (d < bestDist) {
+                                                    bestDist = d
+                                                    val camTitle = when {
+                                                        cam.typeLabel.contains("Red-Light", ignoreCase = true) -> "Camera đèn đỏ / phạt nguội"
+                                                        else -> "Camera phạt nguội / tốc độ"
+                                                    }
+                                                    val sub = cam.maxSpeedKmh?.let { "Giới hạn khu vực: $it km/h" }
+                                                        ?: "Theo dõi tốc độ & tín hiệu giao thông"
+                                                    hitMarker = SelectedMapMarker(true, camTitle, sub)
+                                                }
+                                            }
+
+                                            for (sign in latestSigns) {
+                                                val p = latLngToWorldPx(sign.location.lat, sign.location.lng, z)
+                                                val sx = p.x - topLeftX
+                                                val sy = p.y - topLeftY
+                                                val d = hypot((downPos.x - sx).toDouble(), (downPos.y - sy).toDouble()).toFloat()
+                                                if (d < bestDist) {
+                                                    bestDist = d
+                                                    hitMarker = SelectedMapMarker(
+                                                        isCamera = false,
+                                                        title = "Biển giới hạn ${sign.maxSpeedKmh} km/h",
+                                                        subtitle = sign.roadName
+                                                    )
+                                                }
+                                            }
+
+                                            if (hitMarker != null) {
+                                                selectedMarker = hitMarker
+                                            } else {
+                                                selectedMarker = null
+                                                latestOnMapTapped?.let { tapCb ->
+                                                    val wx = topLeftX + downPos.x
+                                                    val wy = topLeftY + downPos.y
+                                                    tapCb(worldPxToLatLng(wx.toDouble(), wy.toDouble(), z))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                break
+                            }
+
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val pointerCount = event.changes.count { it.pressed }
+
+                            if (!pastTouchSlop) {
+                                totalPan += panChange
+                                val dist = hypot(totalPan.x.toDouble(), totalPan.y.toDouble())
+                                if (dist > 6.0 || pointerCount >= 2 || abs(zoomChange - 1f) > 0.01f) {
+                                    pastTouchSlop = true
+                                    prevZoom = currentZoom
+                                    prevCenter = currentCenter
+                                }
+                            }
+
+                            if (pastTouchSlop) {
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                val w = latestCanvasSize.width.toFloat()
+                                val h = latestCanvasSize.height.toFloat()
+                                if (w > 0f && h > 0f) {
+                                    val centroid = event.calculateCentroid(useCurrent = false)
+                                    val oldZoom = prevZoom
+                                    val newZoom = if (zoomChange != 1f) {
+                                        (oldZoom + (ln(zoomChange.toDouble()) / ln(2.0)).toFloat()).coerceIn(4f, 19f)
+                                    } else {
+                                        oldZoom
+                                    }
+
+                                    val oldCenterWorld = latLngToWorldPx(prevCenter.lat, prevCenter.lng, oldZoom)
+                                    val nextCenterWorld = if (centroid != Offset.Unspecified && newZoom != oldZoom) {
+                                        val centroidWorldOld = Offset(
+                                            oldCenterWorld.x - w / 2f + centroid.x,
+                                            oldCenterWorld.y - h / 2f + centroid.y
+                                        )
+                                        val ratio = 2.0.pow((newZoom - oldZoom).toDouble()).toFloat()
+                                        Offset(
+                                            centroidWorldOld.x * ratio - (centroid.x - w / 2f) - panChange.x,
+                                            centroidWorldOld.y * ratio - (centroid.y - h / 2f) - panChange.y
+                                        )
+                                    } else {
+                                        Offset(
+                                            oldCenterWorld.x - panChange.x,
+                                            oldCenterWorld.y - panChange.y
+                                        )
+                                    }
+
+                                    val nextCenter = worldPxToLatLng(
+                                        nextCenterWorld.x.toDouble(),
+                                        nextCenterWorld.y.toDouble(),
+                                        newZoom
+                                    )
+                                    prevZoom = newZoom
+                                    prevCenter = nextCenter
+                                    latestOnZoomChanged(newZoom)
+                                    latestOnCenterChanged(nextCenter)
+                                }
+                            }
                         }
                     }
                 }
@@ -208,38 +427,61 @@ fun InteractiveRouteMap(
             val h = size.height
             if (w <= 0f || h <= 0f) return@Canvas
 
-            // Read tick so loaded tiles trigger redraw
             @Suppress("UNUSED_VARIABLE")
             val redrawTrigger = tileTick
+
+            val tileZoom = floor(zoom).toInt().coerceIn(3, 18)
+            val tileScale = 2.0.pow((zoom - tileZoom).toDouble()).toFloat()
+            val scaledTileSize = 256f * tileScale
 
             val centerWorld = latLngToWorldPx(center.lat, center.lng, zoom)
             val topLeftWorldX = centerWorld.x - w / 2f
             val topLeftWorldY = centerWorld.y - h / 2f
 
-            val tileSize = 256
-            val maxTileIdx = (1 shl zoom) - 1
-            val startTileX = floor(topLeftWorldX / tileSize).toInt()
-            val endTileX = floor((topLeftWorldX + w) / tileSize).toInt()
-            val startTileY = floor(topLeftWorldY / tileSize).toInt().coerceAtLeast(0)
-            val endTileY = floor((topLeftWorldY + h) / tileSize).toInt().coerceAtMost(maxTileIdx)
+            val numTiles = 1 shl tileZoom
+            val startTileX = floor(topLeftWorldX / scaledTileSize).toInt()
+            val endTileX = floor((topLeftWorldX + w) / scaledTileSize).toInt()
+            val startTileY = floor(topLeftWorldY / scaledTileSize).toInt().coerceAtLeast(0)
+            val endTileY = floor((topLeftWorldY + h) / scaledTileSize).toInt().coerceAtMost(numTiles - 1)
+
+            val dstW = ceil(scaledTileSize).toInt() + 1
+            val dstH = ceil(scaledTileSize).toInt() + 1
 
             for (tx in startTileX..endTileX) {
-                val wrappedX = ((tx % (maxTileIdx + 1)) + (maxTileIdx + 1)) % (maxTileIdx + 1)
+                val wrappedX = ((tx % numTiles) + numTiles) % numTiles
                 for (ty in startTileY..endTileY) {
-                    val screenX = (tx * tileSize - topLeftWorldX).toInt()
-                    val screenY = (ty * tileSize - topLeftWorldY).toInt()
-                    val cached = OsmTileLoader.getCached(zoom, wrappedX, ty)
+                    val screenX = floor(tx * scaledTileSize - topLeftWorldX).toInt()
+                    val screenY = floor(ty * scaledTileSize - topLeftWorldY).toInt()
+                    val cached = OsmTileLoader.getCached(tileZoom, wrappedX, ty)
                     if (cached != null) {
                         drawImage(
                             image = cached,
                             dstOffset = IntOffset(screenX, screenY),
-                            dstSize = IntSize(tileSize + 1, tileSize + 1)
+                            dstSize = IntSize(dstW, dstH)
                         )
                     } else {
-                        val key = "$zoom/$wrappedX/$ty"
+                        // Draw scaled parent tile quadrant immediately while sharp tile loads
+                        if (tileZoom > 3) {
+                            val px = wrappedX shr 1
+                            val py = ty shr 1
+                            val parentImg = OsmTileLoader.getCached(tileZoom - 1, px, py)
+                            if (parentImg != null) {
+                                val srcX = (wrappedX and 1) * 128
+                                val srcY = (ty and 1) * 128
+                                drawImage(
+                                    image = parentImg,
+                                    srcOffset = IntOffset(srcX, srcY),
+                                    srcSize = IntSize(128, 128),
+                                    dstOffset = IntOffset(screenX, screenY),
+                                    dstSize = IntSize(dstW, dstH)
+                                )
+                            }
+                        }
+
+                        val key = "$tileZoom/$wrappedX/$ty"
                         if (requestedKeys.add(key)) {
                             scope.launch {
-                                val loaded = OsmTileLoader.loadTile(zoom, wrappedX, ty)
+                                val loaded = OsmTileLoader.loadTile(tileZoom, wrappedX, ty)
                                 if (loaded != null) tileTick++
                             }
                         }
@@ -263,44 +505,108 @@ fun InteractiveRouteMap(
                 drawPath(
                     path = path,
                     color = Color(0xFF0A3D62),
-                    style = Stroke(width = 11f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    style = Stroke(width = 13f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
                 drawPath(
                     path = path,
                     color = Color(0xFF29B6F6),
-                    style = Stroke(width = 6.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    style = Stroke(width = 7.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
             }
 
-            // Speed & red-light cameras
+            // Speed limit road-sign badges along the route (white circle + red rim + bold speed number)
+            val signRadiusPx = 15.dp.toPx()
+            signTextPaint.textSize = 11.dp.toPx()
+            speedSigns.forEach { sign ->
+                val scr = toScreen(sign.location)
+                if (scr.x in -40f..(w + 40f) && scr.y in -40f..(h + 40f)) {
+                    drawCircle(color = Color(0x40000000), radius = signRadiusPx + 2f, center = Offset(scr.x, scr.y + 2f))
+                    drawCircle(color = Color.White, radius = signRadiusPx, center = scr)
+                    drawCircle(
+                        color = Color(0xFFD32F2F),
+                        radius = signRadiusPx - 1.5f,
+                        center = scr,
+                        style = Stroke(width = 3.2.dp.toPx())
+                    )
+                    val textBaseline = scr.y - ((signTextPaint.descent() + signTextPaint.ascent()) / 2f)
+                    drawContext.canvas.nativeCanvas.drawText(
+                        sign.maxSpeedKmh.toString(),
+                        scr.x,
+                        textBaseline,
+                        signTextPaint
+                    )
+                }
+            }
+
+            // Speed & red-light enforcement cameras ("Camera phạt nguội")
+            val camRadiusPx = 15.dp.toPx()
+            camBadgeTextPaint.textSize = 9.5.dp.toPx()
             cameras.forEach { cam ->
                 val scr = toScreen(cam.location)
-                if (scr.x in -24f..(w + 24f) && scr.y in -24f..(h + 24f)) {
-                    drawCircle(color = Color.White, radius = 11f, center = scr)
-                    drawCircle(color = Color(0xFFFF8F00), radius = 8f, center = scr)
+                if (scr.x in -40f..(w + 40f) && scr.y in -40f..(h + 40f)) {
+                    val isRedLight = cam.typeLabel.contains("Red-Light", ignoreCase = true)
+                    val badgeColor = if (isRedLight) Color(0xFFD32F2F) else Color(0xFFE65100)
+                    drawCircle(color = Color(0x44000000), radius = camRadiusPx + 2f, center = Offset(scr.x, scr.y + 2f))
+                    drawCircle(color = Color.White, radius = camRadiusPx, center = scr)
+                    drawCircle(color = badgeColor, radius = camRadiusPx - 2.2.dp.toPx(), center = scr)
+
+                    // Crisp camera body + lens silhouette inside badge
+                    val bodyW = 13.dp.toPx()
+                    val bodyH = 9.dp.toPx()
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(scr.x - bodyW / 2f, scr.y - bodyH / 2f + 1.dp.toPx()),
+                        size = Size(bodyW, bodyH),
+                        cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+                    )
+                    drawCircle(
+                        color = badgeColor,
+                        radius = 2.6.dp.toPx(),
+                        center = Offset(scr.x, scr.y + 1.dp.toPx())
+                    )
+
+                    // Optional speed pill underneath camera badge
+                    cam.maxSpeedKmh?.let { limit ->
+                        val pillW = 24.dp.toPx()
+                        val pillH = 13.dp.toPx()
+                        val pillTop = scr.y + camRadiusPx - 2.dp.toPx()
+                        drawRoundRect(
+                            color = Color(0xFF1A1A1A),
+                            topLeft = Offset(scr.x - pillW / 2f, pillTop),
+                            size = Size(pillW, pillH),
+                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                        )
+                        val txtY = pillTop + pillH / 2f - ((camBadgeTextPaint.descent() + camBadgeTextPaint.ascent()) / 2f)
+                        drawContext.canvas.nativeCanvas.drawText(
+                            "$limit",
+                            scr.x,
+                            txtY,
+                            camBadgeTextPaint
+                        )
+                    }
                 }
             }
 
             // Origin green pin
             originPoint?.let { orig ->
                 val scr = toScreen(orig)
-                drawCircle(color = Color.White, radius = 13f, center = scr)
-                drawCircle(color = Color(0xFF00C853), radius = 9f, center = scr)
+                drawCircle(color = Color.White, radius = 12.dp.toPx() / 2f + 2f, center = scr)
+                drawCircle(color = Color(0xFF00C853), radius = 12.dp.toPx() / 2f, center = scr)
             }
 
             // Destination red pin
             destinationPoint?.let { dest ->
                 val scr = toScreen(dest)
-                drawCircle(color = Color.White, radius = 14f, center = scr)
-                drawCircle(color = Color(0xFFE53935), radius = 10f, center = scr)
+                drawCircle(color = Color.White, radius = 14.dp.toPx() / 2f + 2f, center = scr)
+                drawCircle(color = Color(0xFFE53935), radius = 14.dp.toPx() / 2f, center = scr)
             }
 
             // Live GPS blue dot
             currentGps?.let { gps ->
                 val scr = toScreen(gps)
-                drawCircle(color = Color(0x442979FF), radius = 20f, center = scr)
-                drawCircle(color = Color.White, radius = 10f, center = scr)
-                drawCircle(color = Color(0xFF2979FF), radius = 7f, center = scr)
+                drawCircle(color = Color(0x442979FF), radius = 18.dp.toPx(), center = scr)
+                drawCircle(color = Color.White, radius = 8.dp.toPx(), center = scr)
+                drawCircle(color = Color(0xFF2979FF), radius = 5.5.dp.toPx(), center = scr)
             }
         }
 
@@ -317,29 +623,131 @@ fun InteractiveRouteMap(
             )
         }
 
-        // Top-right expand button (if embedded) & Zoom + My Location controls
+        // Compact legend badge showing route Speed Signs & Enforcement Cameras count
+        if (!showCenterDropPin && (speedSigns.isNotEmpty() || cameras.isNotEmpty())) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Speed,
+                        contentDescription = null,
+                        tint = Color(0xFFD32F2F),
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "${speedSigns.size} biển",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.CameraAlt,
+                        contentDescription = null,
+                        tint = Color(0xFFE65100),
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "${cameras.size} cam",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        // Tapped Speed Sign or Enforcement Camera tooltip card
+        selectedMarker?.let { info ->
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)),
+                border = BorderStroke(
+                    1.dp,
+                    if (info.isCamera) Color(0xFFE65100) else Color(0xFFD32F2F)
+                ),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 10.dp, end = 64.dp, bottom = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (info.isCamera) Icons.Rounded.CameraAlt else Icons.Rounded.Speed,
+                        contentDescription = null,
+                        tint = if (info.isCamera) Color(0xFFE65100) else Color(0xFFD32F2F),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = info.title,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = info.subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = { selectedMarker = null },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Close marker details",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Top-right Expand, Fit Route, Zoom +/- & My Location controls
         Column(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             if (onExpandPicker != null) {
                 FilledTonalIconButton(
                     onClick = onExpandPicker,
                     modifier = Modifier.testTag("expand_map_picker_button")
                 ) {
-                    Icon(Icons.Rounded.OpenInFull, contentDescription = "Open full map picker")
+                    Icon(Icons.Rounded.OpenInFull, contentDescription = "Open full map view")
+                }
+            }
+            if (onFitRoute != null && activeRoute != null) {
+                FilledTonalIconButton(
+                    onClick = onFitRoute,
+                    modifier = Modifier.testTag("map_fit_route_button")
+                ) {
+                    Icon(Icons.Rounded.CropFree, contentDescription = "Fit entire route on map")
                 }
             }
             FilledTonalIconButton(
-                onClick = { onZoomChanged((zoom + 1).coerceAtMost(18)) },
+                onClick = { onZoomChanged((zoom + 1f).coerceAtMost(19f)) },
                 modifier = Modifier.testTag("map_zoom_in")
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = "Zoom in")
             }
             FilledTonalIconButton(
-                onClick = { onZoomChanged((zoom - 1).coerceAtLeast(4)) },
+                onClick = { onZoomChanged((zoom - 1f).coerceAtLeast(4f)) },
                 modifier = Modifier.testTag("map_zoom_out")
             ) {
                 Icon(Icons.Rounded.Remove, contentDescription = "Zoom out")
@@ -361,7 +769,9 @@ fun MapLocationPickerDialog(
     target: MapPickTarget,
     initialCenter: LatLngPoint,
     currentGps: LatLngPoint?,
+    activeRoute: ActiveRoute? = null,
     cameras: List<TrafficCameraHazard>,
+    speedSigns: List<RouteSpeedSign> = emptyList(),
     searchQuery: String,
     searchResults: List<PlaceSearchResult>,
     isSearching: Boolean,
@@ -372,7 +782,7 @@ fun MapLocationPickerDialog(
     onDismiss: () -> Unit
 ) {
     var center by remember { mutableStateOf(initialCenter) }
-    var zoom by remember { mutableIntStateOf(15) }
+    var zoom by remember { mutableFloatStateOf(15f) }
     var resolvedPlace by remember { mutableStateOf<PlaceSearchResult?>(null) }
     var isResolving by remember { mutableStateOf(false) }
 
@@ -404,8 +814,9 @@ fun MapLocationPickerDialog(
                     currentGps = currentGps,
                     originPoint = null,
                     destinationPoint = null,
-                    activeRoute = null,
+                    activeRoute = activeRoute,
                     cameras = cameras,
+                    speedSigns = speedSigns,
                     onMapTapped = { center = it },
                     showCenterDropPin = true,
                     pinColor = if (target == MapPickTarget.ORIGIN) Color(0xFF00C853) else Color(0xFFE53935),
@@ -488,7 +899,7 @@ fun MapLocationPickerDialog(
                     }
                 }
 
-                // Bottom confirmation sheet (exact Google Maps "Choose on map" confirmation)
+                // Bottom confirmation sheet
                 Card(
                     shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -534,7 +945,7 @@ fun MapLocationPickerDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Drag map or tap anywhere to move pin",
+                            text = "Pinch with 2 fingers to zoom · Drag or tap to move pin",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -580,6 +991,65 @@ fun MapLocationPickerDialog(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FullRouteMapDialog(
+    initialCenter: LatLngPoint,
+    initialZoom: Float,
+    currentGps: LatLngPoint?,
+    originPoint: LatLngPoint?,
+    destinationPoint: LatLngPoint?,
+    activeRoute: ActiveRoute?,
+    cameras: List<TrafficCameraHazard>,
+    speedSigns: List<RouteSpeedSign>,
+    onDismiss: () -> Unit
+) {
+    var center by remember { mutableStateOf(initialCenter) }
+    var zoom by remember { mutableFloatStateOf(initialZoom) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                InteractiveRouteMap(
+                    center = center,
+                    zoom = zoom,
+                    onCenterChanged = { center = it },
+                    onZoomChanged = { zoom = it },
+                    currentGps = currentGps,
+                    originPoint = originPoint,
+                    destinationPoint = destinationPoint,
+                    activeRoute = activeRoute,
+                    cameras = cameras,
+                    speedSigns = speedSigns,
+                    onFitRoute = activeRoute?.let { route ->
+                        {
+                            val (c, z) = fitRouteCamera(route.geometry)
+                            center = c
+                            zoom = z
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                FilledTonalIconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 12.dp)
+                        .testTag("close_full_route_map_button")
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close full map")
                 }
             }
         }

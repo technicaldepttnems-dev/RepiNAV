@@ -70,7 +70,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -91,10 +91,12 @@ import com.example.navigation.DistanceFormatter
 import com.example.navigation.LatLngPoint
 import com.example.ui.RepiNavViewModel
 import com.example.ui.components.BandOledPreview
+import com.example.ui.components.FullRouteMapDialog
 import com.example.ui.components.InteractiveRouteMap
 import com.example.ui.components.ManeuverGlyph
 import com.example.ui.components.MapLocationPickerDialog
 import com.example.ui.components.MapPickTarget
+import com.example.ui.components.fitRouteCamera
 import kotlin.math.roundToInt
 
 @Composable
@@ -122,24 +124,35 @@ fun CockpitScreen(
     val watchAudioStatus by viewModel.watchAudioStatus.collectAsStateWithLifecycle()
 
     var activeMapPickerTarget by remember { mutableStateOf<MapPickTarget?>(null) }
+    var showFullRouteMap by remember { mutableStateOf(false) }
+    var pendingStartGpsAfterPermission by remember { mutableStateOf(false) }
     var mapCenter by remember { mutableStateOf(LatLngPoint(10.7769, 106.7009)) }
-    var mapZoom by remember { mutableIntStateOf(14) }
+    var mapZoom by remember { mutableFloatStateOf(14f) }
     var hasInitializedMapCenter by remember { mutableStateOf(false) }
 
     LaunchedEffect(navState.currentLocation) {
         val gps = navState.currentLocation ?: return@LaunchedEffect
-        if (!hasInitializedMapCenter || navState.isNavigating) {
+        if (!hasInitializedMapCenter) {
             mapCenter = gps
             hasInitializedMapCenter = true
         }
     }
 
-    LaunchedEffect(selectedOrigin, selectedDestination, navState.activeRoute) {
-        val focusPt = selectedDestination?.location
-            ?: selectedOrigin?.location
-            ?: navState.activeRoute?.geometry?.firstOrNull()
-        if (focusPt != null && !navState.isNavigating) {
-            mapCenter = focusPt
+    LaunchedEffect(navState.activeRoute) {
+        val route = navState.activeRoute ?: return@LaunchedEffect
+        if (route.geometry.isNotEmpty()) {
+            val (fitCenter, fitZoom) = fitRouteCamera(route.geometry)
+            mapCenter = fitCenter
+            mapZoom = fitZoom
+        }
+    }
+
+    LaunchedEffect(selectedOrigin, selectedDestination) {
+        if (navState.activeRoute == null) {
+            val focusPt = selectedDestination?.location ?: selectedOrigin?.location
+            if (focusPt != null) {
+                mapCenter = focusPt
+            }
         }
     }
 
@@ -150,7 +163,12 @@ fun CockpitScreen(
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         if (granted) {
             viewModel.onLocationPermissionGranted()
+            if (pendingStartGpsAfterPermission) {
+                pendingStartGpsAfterPermission = false
+                viewModel.startNavigation(simulate = false)
+            }
         } else {
+            pendingStartGpsAfterPermission = false
             Toast.makeText(
                 context,
                 "Location permission denied. You can still enter a start address and simulate.",
@@ -369,14 +387,18 @@ fun CockpitScreen(
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     }
                                 )
+                                val totalCams = navState.allCameras
+                                val signsCount = navState.routeSpeedSigns.size
                                 Text(
                                     text = when {
                                         nearestCam != null && camDist != null -> {
                                             val dStr = DistanceFormatter.format(camDist, prefs.useMetricUnits)
-                                            "${nearestCam.typeLabel} $dStr (${navState.nearbyCameras.size} within 2km)"
+                                            val extra = if (signsCount > 0) " • $signsCount biển tốc độ" else ""
+                                            "${nearestCam.typeLabel} $dStr (${totalCams.size} cam)$extra"
                                         }
-                                        navState.isFetchingHazards -> "Checking OSM speed & camera radar…"
-                                        else -> "0 enforcement cameras within 2km (OSM)"
+                                        navState.isFetchingHazards -> "Đang tải biển tốc độ & camera trên tuyến…"
+                                        signsCount > 0 -> "$signsCount biển tốc độ · ${totalCams.size} camera trên tuyến"
+                                        else -> "0 enforcement cameras mapped nearby (OSM)"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -657,7 +679,7 @@ fun CockpitScreen(
                             }
                         }
 
-                        // Embedded Interactive OpenStreetMap preview + tap/expand to drop pin
+                        // Embedded Interactive OpenStreetMap with route, speed limit signs, cameras, pinch-zoom & pan
                         InteractiveRouteMap(
                             center = mapCenter,
                             zoom = mapZoom,
@@ -667,15 +689,19 @@ fun CockpitScreen(
                             originPoint = selectedOrigin?.location ?: navState.currentLocation,
                             destinationPoint = selectedDestination?.location,
                             activeRoute = navState.activeRoute,
-                            cameras = navState.nearbyCameras,
-                            onMapTapped = { tapped ->
-                                mapCenter = tapped
-                                activeMapPickerTarget = MapPickTarget.DESTINATION
+                            cameras = navState.allCameras,
+                            speedSigns = navState.routeSpeedSigns,
+                            onExpandPicker = { showFullRouteMap = true },
+                            onFitRoute = navState.activeRoute?.let { route ->
+                                {
+                                    val (fitCenter, fitZoom) = fitRouteCamera(route.geometry)
+                                    mapCenter = fitCenter
+                                    mapZoom = fitZoom
+                                }
                             },
-                            onExpandPicker = { activeMapPickerTarget = MapPickTarget.DESTINATION },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(220.dp)
+                                .height(280.dp)
                                 .testTag("embedded_route_map")
                         )
 
@@ -933,7 +959,19 @@ fun CockpitScreen(
                             ) {
                                 if (!navState.isNavigating) {
                                     Button(
-                                        onClick = { viewModel.startNavigation(simulate = false) },
+                                        onClick = {
+                                            if (!viewModel.navigationEngine.hasLocationPermission()) {
+                                                pendingStartGpsAfterPermission = true
+                                                locationPermissionLauncher.launch(
+                                                    arrayOf(
+                                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                                        Manifest.permission.ACCESS_COARSE_LOCATION
+                                                    )
+                                                )
+                                            } else {
+                                                viewModel.startNavigation(simulate = false)
+                                            }
+                                        },
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(48.dp)
@@ -1090,7 +1128,9 @@ fun CockpitScreen(
                 target = target,
                 initialCenter = initialCenter,
                 currentGps = navState.currentLocation,
-                cameras = navState.nearbyCameras,
+                activeRoute = navState.activeRoute,
+                cameras = navState.allCameras,
+                speedSigns = navState.routeSpeedSigns,
                 searchQuery = if (target == MapPickTarget.ORIGIN) originQuery else destQuery,
                 searchResults = if (target == MapPickTarget.ORIGIN) originResults else destResults,
                 isSearching = isSearching,
@@ -1113,6 +1153,20 @@ fun CockpitScreen(
                     null
                 },
                 onDismiss = { activeMapPickerTarget = null }
+            )
+        }
+
+        if (showFullRouteMap) {
+            FullRouteMapDialog(
+                initialCenter = mapCenter,
+                initialZoom = mapZoom,
+                currentGps = navState.currentLocation,
+                originPoint = selectedOrigin?.location ?: navState.currentLocation,
+                destinationPoint = selectedDestination?.location,
+                activeRoute = navState.activeRoute,
+                cameras = navState.allCameras,
+                speedSigns = navState.routeSpeedSigns,
+                onDismiss = { showFullRouteMap = false }
             )
         }
     }

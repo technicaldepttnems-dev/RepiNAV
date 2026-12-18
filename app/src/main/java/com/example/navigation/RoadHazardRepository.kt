@@ -54,6 +54,19 @@ data class RoadSpeedSegment(
     val center: LatLngPoint
 )
 
+data class RouteSpeedSign(
+    val id: Long,
+    val location: LatLngPoint,
+    val maxSpeedKmh: Int,
+    val roadName: String,
+    val isExplicitSignNode: Boolean = false
+)
+
+data class RouteHazardPack(
+    val speedSigns: List<RouteSpeedSign>,
+    val cameras: List<TrafficCameraHazard>
+)
+
 data class RoadHazardSnapshot(
     val speedLimitKmh: Int?,
     val speedLimitRoadName: String?,
@@ -62,8 +75,9 @@ data class RoadHazardSnapshot(
 )
 
 /**
- * Fetches real road speed limits (`maxspeed`) and mapped speed/traffic enforcement cameras
- * (`highway=speed_camera`, `enforcement=maxspeed|traffic_signals`) from OpenStreetMap Overpass API.
+ * Fetches real road speed limits (`maxspeed`), explicit speed signs (`traffic_sign`),
+ * and mapped speed/traffic enforcement cameras (`highway=speed_camera`, `enforcement=maxspeed|traffic_signals`)
+ * from OpenStreetMap Overpass API.
  */
 class RoadHazardRepository {
 
@@ -73,7 +87,7 @@ class RoadHazardRepository {
         }
         OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(18, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val req = chain.request().newBuilder()
                     .header("User-Agent", "RepiNav-Android/1.0")
@@ -169,6 +183,138 @@ class RoadHazardRepository {
                 fetchedAtLocation = location
             )
         }
+    }
+
+    suspend fun fetchRouteHazards(routeGeometry: List<LatLngPoint>): Result<RouteHazardPack> {
+        return runCatching {
+            if (routeGeometry.isEmpty()) {
+                return@runCatching RouteHazardPack(emptyList(), emptyList())
+            }
+
+            val sampled = downsamplePolyline(routeGeometry, maxPoints = 36)
+            val polyCoords = sampled.joinToString(",") { pt ->
+                String.format(java.util.Locale.US, "%.5f,%.5f", pt.lat, pt.lng)
+            }
+
+            val query = buildString {
+                append("[out:json][timeout:15];")
+                append("(")
+                append("node[\"highway\"=\"speed_camera\"](around:180,$polyCoords);")
+                append("node[\"enforcement\"~\"maxspeed|traffic_signals|speed\"](around:180,$polyCoords);")
+                append("node[\"traffic_sign\"~\"maxspeed|city_limit|P.127\"](around:120,$polyCoords);")
+                append("node[\"maxspeed\"](around:120,$polyCoords);")
+                append("way[\"highway\"][\"maxspeed\"](around:75,$polyCoords);")
+                append(");")
+                append("out body center;")
+            }
+
+            val response = overpassApi.query(query)
+            val rawCameras = mutableListOf<TrafficCameraHazard>()
+            val rawSigns = mutableListOf<Pair<Int, RouteSpeedSign>>()
+
+            fun closestVertexIndex(point: LatLngPoint): Int {
+                var bestIdx = 0
+                var bestDist = Double.MAX_VALUE
+                routeGeometry.forEachIndexed { idx, v ->
+                    val d = v.distanceMetersTo(point)
+                    if (d < bestDist) {
+                        bestDist = d
+                        bestIdx = idx
+                    }
+                }
+                return bestIdx
+            }
+
+            for (el in response.elements) {
+                val lat = el.lat ?: el.center?.lat ?: continue
+                val lon = el.lon ?: el.center?.lon ?: continue
+                val point = LatLngPoint(lat, lon)
+                val tags = el.tags
+
+                val isCamera = tags["highway"] == "speed_camera" ||
+                    tags["enforcement"] == "maxspeed" ||
+                    tags["enforcement"] == "traffic_signals" ||
+                    tags["enforcement"] == "speed"
+
+                if (isCamera) {
+                    val camLabel = when {
+                        tags["enforcement"] == "traffic_signals" -> "Red-Light Camera"
+                        tags["highway"] == "speed_camera" ||
+                            tags["enforcement"] == "maxspeed" ||
+                            tags["enforcement"] == "speed" -> "Speed Camera"
+                        else -> "Enforcement Camera"
+                    }
+                    val camLimit = parseMaxSpeedKmh(tags["maxspeed"])
+                    rawCameras.add(
+                        TrafficCameraHazard(
+                            id = el.id,
+                            location = point,
+                            typeLabel = camLabel,
+                            maxSpeedKmh = camLimit
+                        )
+                    )
+                } else {
+                    val limit = parseMaxSpeedKmh(tags["maxspeed"])
+                        ?: parseMaxSpeedKmh(tags["traffic_sign"])
+                    if (limit != null) {
+                        val isNodeSign = el.type == "node"
+                        val roadName = tags["name"] ?: tags["ref"] ?: "Speed zone"
+                        val routeIdx = closestVertexIndex(point)
+                        rawSigns.add(
+                            routeIdx to RouteSpeedSign(
+                                id = el.id,
+                                location = point,
+                                maxSpeedKmh = limit,
+                                roadName = roadName,
+                                isExplicitSignNode = isNodeSign
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Order signs along the route and deduplicate repetitive way segments of the same speed
+            val orderedSigns = rawSigns.sortedWith(
+                compareBy<Pair<Int, RouteSpeedSign>> { it.first }
+                    .thenByDescending { it.second.isExplicitSignNode }
+            ).map { it.second }
+
+            val filteredSigns = mutableListOf<RouteSpeedSign>()
+            for (sign in orderedSigns) {
+                val duplicateNearby = filteredSigns.any { existing ->
+                    val dist = existing.location.distanceMetersTo(sign.location)
+                    if (sign.isExplicitSignNode && existing.isExplicitSignNode) {
+                        dist < 120.0
+                    } else if (existing.maxSpeedKmh == sign.maxSpeedKmh) {
+                        dist < 380.0
+                    } else {
+                        dist < 75.0
+                    }
+                }
+                if (!duplicateNearby) {
+                    filteredSigns.add(sign)
+                }
+            }
+
+            val dedupCameras = rawCameras.distinctBy { it.id }
+                .sortedBy { closestVertexIndex(it.location) }
+
+            RouteHazardPack(
+                speedSigns = filteredSigns,
+                cameras = dedupCameras
+            )
+        }
+    }
+
+    private fun downsamplePolyline(points: List<LatLngPoint>, maxPoints: Int): List<LatLngPoint> {
+        if (points.size <= maxPoints) return points
+        val result = ArrayList<LatLngPoint>(maxPoints)
+        val step = (points.size - 1).toDouble() / (maxPoints - 1)
+        for (i in 0 until maxPoints) {
+            val idx = (i * step).roundToInt().coerceIn(0, points.lastIndex)
+            result.add(points[idx])
+        }
+        return result.distinct()
     }
 
     companion object {

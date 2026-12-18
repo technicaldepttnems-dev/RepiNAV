@@ -35,13 +35,18 @@ class RepiNavigationService : Service() {
         ensureChannel(this)
 
         val notification = buildNotification(instruction, distance)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-            )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val allowedMask = resolveAllowedFgsTypeMask(this)
+            if (allowedMask == 0) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            try {
+                startForeground(NOTIFICATION_ID, notification, allowedMask)
+            } catch (_: SecurityException) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -79,6 +84,37 @@ class RepiNavigationService : Service() {
         const val ACTION_STOP = "com.example.action.STOP_NAV"
         const val EXTRA_INSTRUCTION = "extra_instruction"
         const val EXTRA_DISTANCE = "extra_distance"
+
+        fun hasLocationPermission(context: Context): Boolean {
+            val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+            val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+            return fine || coarse
+        }
+
+        fun hasConnectedDevicePermission(context: Context): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val connect = ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+                    PackageManager.PERMISSION_GRANTED
+                val scan = ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) ==
+                    PackageManager.PERMISSION_GRANTED
+                connect || scan
+            } else {
+                true
+            }
+        }
+
+        fun resolveAllowedFgsTypeMask(context: Context): Int {
+            var mask = 0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && hasLocationPermission(context)) {
+                mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && hasConnectedDevicePermission(context)) {
+                mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            }
+            return mask
+        }
 
         private fun ensureChannel(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -162,23 +198,29 @@ class RepiNavigationService : Service() {
         }
 
         fun startOrUpdate(context: Context, instruction: String, distance: String) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && resolveAllowedFgsTypeMask(context) == 0) {
+                // Skip FGS promotion when neither Location nor Bluetooth runtime permissions are granted yet;
+                // simulation, Watch Mirror notifications, and TTS continue running safely in-process.
+                return
+            }
             val intent = Intent(context, RepiNavigationService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_INSTRUCTION, instruction)
                 putExtra(EXTRA_DISTANCE, distance)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
             }
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, RepiNavigationService::class.java).apply {
-                action = ACTION_STOP
+            runCatching {
+                context.stopService(Intent(context, RepiNavigationService::class.java))
             }
-            context.startService(intent)
         }
     }
 }

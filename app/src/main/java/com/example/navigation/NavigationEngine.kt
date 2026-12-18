@@ -47,6 +47,7 @@ class NavigationEngine(
 
     private var simulationJob: Job? = null
     private var hazardFetchJob: Job? = null
+    private var routeHazardFetchJob: Job? = null
     private var locationUpdatesActive = false
 
     // Alert deduplication keys: "stepIndex:AlertStage"
@@ -147,7 +148,14 @@ class NavigationEngine(
         destinationName: String,
         profile: String
     ): Result<ActiveRoute> {
-        _uiState.update { it.copy(isLoadingRoute = true, errorMessage = null) }
+        _uiState.update {
+            it.copy(
+                isLoadingRoute = true,
+                errorMessage = null,
+                routeCameras = emptyList(),
+                routeSpeedSigns = emptyList()
+            )
+        }
         val result = routingRepository.fetchRoute(origin, originName, destination, destinationName, profile)
         result.onSuccess { route ->
             val firstStep = route.steps.firstOrNull()
@@ -170,6 +178,7 @@ class NavigationEngine(
                 )
             }
             refreshRoadHazards(origin, force = true)
+            refreshRouteHazards(route.geometry)
         }.onFailure { err ->
             _uiState.update {
                 it.copy(
@@ -458,6 +467,37 @@ class NavigationEngine(
         }
     }
 
+    fun refreshRouteHazards(routeGeometry: List<LatLngPoint>) {
+        if (routeGeometry.isEmpty()) return
+        routeHazardFetchJob?.cancel()
+        routeHazardFetchJob = scope.launch {
+            _uiState.update { it.copy(isFetchingHazards = true) }
+            roadHazardRepository.fetchRouteHazards(routeGeometry)
+                .onSuccess { pack ->
+                    val refLoc = _uiState.value.currentLocation ?: routeGeometry.first()
+                    _uiState.update { state ->
+                        val combined = (pack.cameras + state.nearbyCameras).distinctBy { it.id }
+                        val nearest = combined.minByOrNull { it.location.distanceMetersTo(refLoc) }
+                        val nearestDist = nearest?.location?.distanceMetersTo(refLoc)?.roundToInt()
+                        val initialLimit = state.roadSpeedLimitKmh ?: pack.speedSigns.firstOrNull()?.maxSpeedKmh
+                        val initialRoad = state.speedLimitRoadName ?: pack.speedSigns.firstOrNull()?.roadName
+                        state.copy(
+                            routeSpeedSigns = pack.speedSigns,
+                            routeCameras = pack.cameras,
+                            roadSpeedLimitKmh = initialLimit,
+                            speedLimitRoadName = initialRoad,
+                            nearestCamera = nearest,
+                            nearestCameraDistanceMeters = nearestDist,
+                            isFetchingHazards = false
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isFetchingHazards = false) }
+                }
+        }
+    }
+
     fun refreshRoadHazards(location: LatLngPoint, force: Boolean = true) {
         val now = System.currentTimeMillis()
         val prevLoc = lastHazardFetchLocation
@@ -475,13 +515,14 @@ class NavigationEngine(
             _uiState.update { it.copy(isFetchingHazards = true) }
             roadHazardRepository.fetchNearbyHazards(location)
                 .onSuccess { snapshot ->
-                    val nearest = snapshot.cameras.firstOrNull()
-                    val nearestDist = nearest?.location?.distanceMetersTo(location)?.roundToInt()
                     _uiState.update { state ->
+                        val combined = (state.routeCameras + snapshot.cameras).distinctBy { it.id }
+                        val nearest = combined.minByOrNull { it.location.distanceMetersTo(location) }
+                        val nearestDist = nearest?.location?.distanceMetersTo(location)?.roundToInt()
                         val over = snapshot.speedLimitKmh != null && state.currentSpeedKmh > snapshot.speedLimitKmh + 3
                         state.copy(
-                            roadSpeedLimitKmh = snapshot.speedLimitKmh,
-                            speedLimitRoadName = snapshot.speedLimitRoadName,
+                            roadSpeedLimitKmh = snapshot.speedLimitKmh ?: state.roadSpeedLimitKmh,
+                            speedLimitRoadName = snapshot.speedLimitRoadName ?: state.speedLimitRoadName,
                             isOverSpeedLimit = over,
                             nearbyCameras = snapshot.cameras,
                             nearestCamera = nearest,
@@ -497,7 +538,7 @@ class NavigationEngine(
     }
 
     private fun evaluateNearestCameraOnly(point: LatLngPoint) {
-        val cameras = _uiState.value.nearbyCameras
+        val cameras = _uiState.value.allCameras
         if (cameras.isEmpty()) return
         val nearest = cameras.minByOrNull { it.location.distanceMetersTo(point) } ?: return
         val dist = nearest.location.distanceMetersTo(point).roundToInt()
@@ -511,13 +552,19 @@ class NavigationEngine(
 
     private fun evaluateSpeedAndCameras(point: LatLngPoint, speedKmh: Int) {
         val state = _uiState.value
-        val nearest = state.nearbyCameras.minByOrNull { it.location.distanceMetersTo(point) }
+        val cameras = state.allCameras
+        val nearest = cameras.minByOrNull { it.location.distanceMetersTo(point) }
         val nearestDist = nearest?.location?.distanceMetersTo(point)?.roundToInt()
-        val limit = state.roadSpeedLimitKmh
+        val nearestSignLimit = state.routeSpeedSigns
+            .filter { it.location.distanceMetersTo(point) <= 150.0 }
+            .minByOrNull { it.location.distanceMetersTo(point) }
+            ?.maxSpeedKmh
+        val limit = state.roadSpeedLimitKmh ?: nearestSignLimit
         val overSpeed = limit != null && speedKmh > limit + 3
 
         _uiState.update {
             it.copy(
+                roadSpeedLimitKmh = limit,
                 nearestCamera = nearest,
                 nearestCameraDistanceMeters = nearestDist,
                 isOverSpeedLimit = overSpeed

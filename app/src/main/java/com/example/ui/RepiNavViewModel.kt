@@ -387,6 +387,9 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
             ?: navState.value.activeRoute?.steps?.firstOrNull()?.maneuverLocation
             ?: return
         navigationEngine.refreshRoadHazards(target, force = true)
+        navState.value.activeRoute?.let { route ->
+            navigationEngine.refreshRouteHazards(route.geometry)
+        }
     }
 
     fun sendTestSpeedAlert() {
