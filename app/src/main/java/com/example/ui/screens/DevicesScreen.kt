@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.BluetoothDisabled
 import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.NetworkCheck
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Vibration
@@ -48,14 +49,19 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,6 +79,7 @@ import com.example.R
 import com.example.ble.BleConnectionState
 import com.example.ble.DeliveryStatus
 import com.example.ble.RepiBandProtocol
+import com.example.service.RepiNavigationService
 import com.example.ui.RepiNavViewModel
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -99,6 +106,20 @@ fun DevicesScreen(
                 "Bluetooth permissions are required to scan and pair with Repi Band.",
                 Toast.LENGTH_LONG
             ).show()
+        }
+    }
+
+    var hasNotifPermission by remember {
+        mutableStateOf(RepiNavigationService.hasNotificationPermission(context))
+    }
+    var showAllGattChars by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted || RepiNavigationService.hasNotificationPermission(context)
+        if (hasNotifPermission) {
+            viewModel.onNotificationPermissionGranted()
         }
     }
 
@@ -354,10 +375,88 @@ fun DevicesScreen(
                             }
 
                             Text(
-                                text = "Active GATT Channels: ${connected.supportedChannels.joinToString(" · ")}",
+                                text = "Active Channels: ${connected.supportedChannels.joinToString(" · ")}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+
+                            if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                OutlinedButton(
+                                    onClick = {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("enable_watch_mirror_notifications_button")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.NotificationsActive,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Allow Notifications for Watch Mirroring")
+                                }
+                            }
+
+                            val writableChars = connected.discoveredCharacteristics.filter { it.isWritable }
+                            if (writableChars.isNotEmpty()) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                Text(
+                                    text = "Writable GATT Targets (${writableChars.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    writableChars.forEach { info ->
+                                        val isSelected = connected.selectedCustomTarget?.characteristicUuid == info.characteristicUuid &&
+                                            connected.selectedCustomTarget.serviceUuid == info.serviceUuid
+                                        FilterChip(
+                                            selected = isSelected,
+                                            onClick = { viewModel.selectGattTarget(info) },
+                                            label = { Text("${info.shortUuid} (${info.propertiesLabel})") },
+                                            modifier = Modifier.testTag("gatt_target_${info.shortUuid}")
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (connected.discoveredCharacteristics.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Discovered GATT (${connected.discoveredCharacteristics.size} chars)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    TextButton(
+                                        onClick = { showAllGattChars = !showAllGattChars },
+                                        modifier = Modifier.height(48.dp)
+                                    ) {
+                                        Text(if (showAllGattChars) "Hide" else "Inspect")
+                                    }
+                                }
+                                if (showAllGattChars) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        connected.discoveredCharacteristics.forEach { charInfo ->
+                                            Text(
+                                                text = "${charInfo.shortUuid} [${charInfo.propertiesLabel}] • ${charInfo.characteristicUuid}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

@@ -17,6 +17,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.example.service.RepiNavigationService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,6 +70,9 @@ class RepiBandBleManager(private val context: Context) {
     private var newAlertChar: BluetoothGattCharacteristic? = null
     private var immediateAlertChar: BluetoothGattCharacteristic? = null
     private var nordicUartRxChar: BluetoothGattCharacteristic? = null
+    private var customWritableChar: BluetoothGattCharacteristic? = null
+    private var customWritableInfo: BleGattCharacteristicInfo? = null
+    private var discoveredCharsInfo: List<BleGattCharacteristicInfo> = emptyList()
     private var batteryChar: BluetoothGattCharacteristic? = null
 
     private data class GattWriteRequest(
@@ -84,17 +88,20 @@ class RepiBandBleManager(private val context: Context) {
     private class CompletableSignal {
         @Volatile
         var completed = false
-        private val waiters = mutableListOf<() -> Unit>()
-        fun complete() {
+        @Volatile
+        var gattStatus: Int = -1
+
+        fun complete(status: Int) {
+            gattStatus = status
             completed = true
-            waiters.forEach { it.invoke() }
-            waiters.clear()
         }
-        suspend fun await(timeoutMs: Long = 1500L) {
+
+        suspend fun await(timeoutMs: Long = 1500L): Int {
             val start = System.currentTimeMillis()
             while (!completed && (System.currentTimeMillis() - start) < timeoutMs) {
                 delay(25L)
             }
+            return if (completed) gattStatus else -1
         }
     }
 
@@ -108,20 +115,31 @@ class RepiBandBleManager(private val context: Context) {
                 writeCompletionSignal = signal
                 val dispatched = writeCharacteristicCompat(gatt, request.characteristic, request.payload)
                 if (dispatched) {
-                    signal.await()
-                    appendLog(
-                        channelName = request.channelName,
-                        uuid = request.characteristic.uuid.toString(),
-                        payload = request.payload,
-                        summary = request.summary,
-                        status = DeliveryStatus.SENT
-                    )
+                    val status = signal.await()
+                    if (status == BluetoothGatt.GATT_SUCCESS) {
+                        appendLog(
+                            channelName = request.channelName,
+                            uuid = request.characteristic.uuid.toString(),
+                            payload = request.payload,
+                            summary = request.summary,
+                            status = DeliveryStatus.SENT
+                        )
+                    } else {
+                        val reason = if (status == -1) "write timeout" else "GATT status $status"
+                        appendLog(
+                            channelName = request.channelName,
+                            uuid = request.characteristic.uuid.toString(),
+                            payload = request.payload,
+                            summary = "${request.summary} ($reason)",
+                            status = DeliveryStatus.FAILED
+                        )
+                    }
                 } else {
                     appendLog(
                         channelName = request.channelName,
                         uuid = request.characteristic.uuid.toString(),
                         payload = request.payload,
-                        summary = "${request.summary} (write failed)",
+                        summary = "${request.summary} (write rejected by Android BLE stack)",
                         status = DeliveryStatus.FAILED
                     )
                 }
@@ -257,6 +275,9 @@ class RepiBandBleManager(private val context: Context) {
         newAlertChar = null
         immediateAlertChar = null
         nordicUartRxChar = null
+        customWritableChar = null
+        customWritableInfo = null
+        discoveredCharsInfo = emptyList()
         batteryChar = null
         batteryLevel = null
         lastRssi = null
@@ -275,9 +296,25 @@ class RepiBandBleManager(private val context: Context) {
     }
 
     /**
+     * Allows the user to bind any discovered writable GATT characteristic as the active command target.
+     */
+    fun selectWritableCharacteristic(info: BleGattCharacteristicInfo) {
+        val gatt = activeGatt ?: return
+        if (!info.isWritable) return
+        val serviceUuid = runCatching { UUID.fromString(info.serviceUuid) }.getOrNull() ?: return
+        val charUuid = runCatching { UUID.fromString(info.characteristicUuid) }.getOrNull() ?: return
+        val found = gatt.getService(serviceUuid)?.getCharacteristic(charUuid) ?: return
+        if (!isCharacteristicWritable(found)) return
+
+        customWritableChar = found
+        customWritableInfo = info
+        publishConnectedState()
+    }
+
+    /**
      * Sends a structured turn-by-turn navigation instruction to the paired Repi Band.
-     * Falls back gracefully across available GATT channels (RepiNav -> Nordic UART -> SIG Alert Notification)
-     * and records the exact packet in the live packet inspector even when previewing offline.
+     * Falls back across available GATT channels (RepiNav -> Alert Notification -> Nordic UART ->
+     * discovered vendor writable characteristic -> high-priority Watch Notification Mirror).
      */
     fun sendNavigationInstruction(
         packet: RepiBandProtocol.NavigationPacket,
@@ -300,7 +337,7 @@ class RepiBandBleManager(private val context: Context) {
             return
         }
 
-        var dispatchedAny = false
+        var dispatchedGatt = false
 
         repiNavChar?.let { char ->
             writeQueue.trySend(
@@ -311,7 +348,7 @@ class RepiBandBleManager(private val context: Context) {
                     summary = "${packet.maneuver.shortLabel} ($formattedDistance) • ${packet.streetName}"
                 )
             )
-            dispatchedAny = true
+            dispatchedGatt = true
         }
 
         newAlertChar?.let { char ->
@@ -323,7 +360,7 @@ class RepiBandBleManager(private val context: Context) {
                     summary = "$formattedDistance ${packet.maneuver.shortLabel}"
                 )
             )
-            dispatchedAny = true
+            dispatchedGatt = true
         }
 
         nordicUartRxChar?.let { char ->
@@ -335,22 +372,53 @@ class RepiBandBleManager(private val context: Context) {
                     summary = "UART frame: ${packet.maneuver.shortLabel} $formattedDistance"
                 )
             )
-            dispatchedAny = true
+            dispatchedGatt = true
         }
 
-        if (!dispatchedAny) {
-            appendLog(
-                channelName = "GATT Fallback",
-                uuid = RepiBandProtocol.REPI_NAV_CHAR_UUID.toString(),
-                payload = binaryFrame,
-                summary = "Band has no writable nav characteristic; logged binary frame",
-                status = DeliveryStatus.FAILED
+        if (!dispatchedGatt) {
+            customWritableChar?.let { char ->
+                val shortId = customWritableInfo?.shortUuid ?: shortUuid(char.uuid)
+                writeQueue.trySend(
+                    GattWriteRequest(
+                        characteristic = char,
+                        payload = uartFrame,
+                        channelName = "Vendor GATT ($shortId)",
+                        summary = "${packet.maneuver.shortLabel} ($formattedDistance) • ${packet.streetName}"
+                    )
+                )
+                dispatchedGatt = true
+            }
+        }
+
+        if (!dispatchedGatt) {
+            val street = packet.streetName.ifBlank { packet.instructionText }
+            val posted = RepiNavigationService.postTurnAlertNotification(
+                context = context,
+                title = if (formattedDistance.isNotBlank()) "$formattedDistance • ${packet.maneuver.shortLabel}" else packet.maneuver.shortLabel,
+                body = street
             )
+            if (posted) {
+                appendLog(
+                    channelName = "Watch Notification Mirror",
+                    uuid = "ALERT",
+                    payload = newAlertFrame,
+                    summary = "Pushed alert for watch mirroring: ${packet.maneuver.shortLabel} ($formattedDistance)",
+                    status = DeliveryStatus.SENT
+                )
+            } else {
+                appendLog(
+                    channelName = "GATT / Notification",
+                    uuid = RepiBandProtocol.REPI_NAV_CHAR_UUID.toString(),
+                    payload = binaryFrame,
+                    summary = "No writable nav GATT char & Notifications disabled — grant Notifications or pick a GATT target",
+                    status = DeliveryStatus.FAILED
+                )
+            }
         }
     }
 
     /**
-     * Sends a turn-by-turn alert (navigation packet + synchronized wrist vibration signal).
+     * Sends a turn-by-turn alert (navigation packet + synchronized wrist vibration signal + watch mirror).
      */
     fun sendTurnAlert(
         packet: RepiBandProtocol.NavigationPacket,
@@ -358,6 +426,18 @@ class RepiBandBleManager(private val context: Context) {
         vibrationIntensity: Int
     ) {
         sendNavigationInstruction(packet, formattedDistance)
+
+        val hasWritableGatt = repiNavChar != null || newAlertChar != null ||
+            nordicUartRxChar != null || customWritableChar != null
+        if (hasWritableGatt) {
+            val street = packet.streetName.ifBlank { packet.instructionText }
+            RepiNavigationService.postTurnAlertNotification(
+                context = context,
+                title = if (formattedDistance.isNotBlank()) "$formattedDistance • ${packet.maneuver.shortLabel}" else packet.maneuver.shortLabel,
+                body = street
+            )
+        }
+
         val pattern = when (packet.alertStage) {
             RepiBandProtocol.AlertStage.ARRIVED -> RepiBandProtocol.VibrationPattern.ARRIVAL_FANFARE
             RepiBandProtocol.AlertStage.IMMEDIATE_40M -> RepiBandProtocol.VibrationPattern.URGENT_ALERT
@@ -369,7 +449,8 @@ class RepiBandBleManager(private val context: Context) {
     }
 
     /**
-     * Sends an explicit haptic vibration signal to the Repi Band via 0xFF02 or SIG 0x2A06.
+     * Sends an explicit haptic vibration signal to the Repi Band via 0xFF02, SIG 0x2A06,
+     * selected vendor writable characteristic, or Watch Notification Alert fallback.
      */
     fun sendVibrationSignal(
         pattern: RepiBandProtocol.VibrationPattern,
@@ -418,13 +499,43 @@ class RepiBandBleManager(private val context: Context) {
         }
 
         if (!dispatched) {
-            appendLog(
-                channelName = "Haptic Command",
-                uuid = RepiBandProtocol.ALERT_LEVEL_CHAR_UUID.toString(),
-                payload = hapticPayload,
-                summary = "${pattern.displayName} (no writable haptic service on band)",
-                status = DeliveryStatus.FAILED
+            customWritableChar?.let { char ->
+                val shortId = customWritableInfo?.shortUuid ?: shortUuid(char.uuid)
+                writeQueue.trySend(
+                    GattWriteRequest(
+                        characteristic = char,
+                        payload = hapticPayload,
+                        channelName = "Vendor Haptic ($shortId)",
+                        summary = "${pattern.displayName} • ${pattern.repeatCount}x ${pattern.onDurationMs}ms"
+                    )
+                )
+                dispatched = true
+            }
+        }
+
+        if (!dispatched) {
+            val posted = RepiNavigationService.postTurnAlertNotification(
+                context = context,
+                title = "RepiNav • ${pattern.displayName}",
+                body = pattern.description
             )
+            if (posted) {
+                appendLog(
+                    channelName = "Watch Notification Mirror",
+                    uuid = "VIBRATE",
+                    payload = hapticPayload,
+                    summary = "${pattern.displayName} (sent via Watch Notification Alert)",
+                    status = DeliveryStatus.SENT
+                )
+            } else {
+                appendLog(
+                    channelName = "Haptic Command",
+                    uuid = RepiBandProtocol.ALERT_LEVEL_CHAR_UUID.toString(),
+                    payload = hapticPayload,
+                    summary = "${pattern.displayName} (no writable haptic GATT char; allow Notifications to vibrate band)",
+                    status = DeliveryStatus.FAILED
+                )
+            }
         }
     }
 
@@ -433,7 +544,17 @@ class RepiBandBleManager(private val context: Context) {
         val gatt = activeGatt ?: return
         if (!hasConnectPermission()) return
         gatt.readRemoteRssi()
-        batteryChar?.let { gatt.readCharacteristic(it) }
+        batteryChar?.let { char ->
+            if (isCharacteristicReadable(char)) {
+                gatt.readCharacteristic(char)
+            }
+        }
+    }
+
+    fun refreshConnectedChannels() {
+        if (_connectionState.value is BleConnectionState.Connected) {
+            publishConnectedState()
+        }
     }
 
     fun clearLogs() {
@@ -451,14 +572,15 @@ class RepiBandBleManager(private val context: Context) {
                 result.scanRecord?.deviceName
             }
             val displayName = rawName?.takeIf { it.isNotBlank() } ?: "Unknown BLE Device"
-            val serviceUuids = result.scanRecord?.serviceUuids?.map { it.uuid.toString().substring(4, 8).uppercase() }.orEmpty()
+            val serviceUuids = result.scanRecord?.serviceUuids?.map { shortUuid(it.uuid) }.orEmpty()
 
             val lowerName = displayName.lowercase()
             val hasRepiService = result.scanRecord?.serviceUuids?.any {
                 it.uuid == RepiBandProtocol.REPI_NAV_SERVICE_UUID ||
                     it.uuid == RepiBandProtocol.ALERT_NOTIFICATION_SERVICE_UUID ||
                     it.uuid == RepiBandProtocol.IMMEDIATE_ALERT_SERVICE_UUID ||
-                    it.uuid == RepiBandProtocol.NORDIC_UART_SERVICE_UUID
+                    it.uuid == RepiBandProtocol.NORDIC_UART_SERVICE_UUID ||
+                    it.uuid == RepiBandProtocol.VEEPOO_SERVICE_UUID
             } == true
             val isCandidate = hasRepiService || RepiBandProtocol.CANDIDATE_NAME_PREFIXES.any { lowerName.contains(it) }
 
@@ -498,9 +620,7 @@ class RepiBandBleManager(private val context: Context) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     _connectionState.value = BleConnectionState.DiscoveringServices(activeDeviceName, activeDeviceAddress)
                     if (hasConnectPermission()) {
-                        gatt.requestMtu(247)
                         gatt.discoverServices()
-                        gatt.readRemoteRssi()
                     }
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
@@ -523,15 +643,83 @@ class RepiBandBleManager(private val context: Context) {
                 return
             }
 
-            repiNavChar = findChar(gatt, RepiBandProtocol.REPI_NAV_SERVICE_UUID, RepiBandProtocol.REPI_NAV_CHAR_UUID)
-            repiHapticChar = findChar(gatt, RepiBandProtocol.REPI_NAV_SERVICE_UUID, RepiBandProtocol.REPI_HAPTIC_CHAR_UUID)
-            newAlertChar = findChar(gatt, RepiBandProtocol.ALERT_NOTIFICATION_SERVICE_UUID, RepiBandProtocol.NEW_ALERT_CHAR_UUID)
-            immediateAlertChar = findChar(gatt, RepiBandProtocol.IMMEDIATE_ALERT_SERVICE_UUID, RepiBandProtocol.ALERT_LEVEL_CHAR_UUID)
-            nordicUartRxChar = findChar(gatt, RepiBandProtocol.NORDIC_UART_SERVICE_UUID, RepiBandProtocol.NORDIC_UART_RX_CHAR_UUID)
-            batteryChar = findChar(gatt, RepiBandProtocol.BATTERY_SERVICE_UUID, RepiBandProtocol.BATTERY_LEVEL_CHAR_UUID)
+            val allInfos = mutableListOf<BleGattCharacteristicInfo>()
+            var foundRepiNav: BluetoothGattCharacteristic? = null
+            var foundRepiHaptic: BluetoothGattCharacteristic? = null
+            var foundNewAlert: BluetoothGattCharacteristic? = null
+            var foundImmediateAlert: BluetoothGattCharacteristic? = null
+            var foundNordicRx: BluetoothGattCharacteristic? = null
+            var foundBattery: BluetoothGattCharacteristic? = null
+            var preferredVendorChar: Pair<BluetoothGattCharacteristic, BleGattCharacteristicInfo>? = null
+            var anyVendorWritable: Pair<BluetoothGattCharacteristic, BleGattCharacteristicInfo>? = null
 
-            batteryChar?.let {
-                if (hasConnectPermission()) gatt.readCharacteristic(it)
+            val preferredVendorUuids = setOf(
+                RepiBandProtocol.VEEPOO_WRITE_CHAR_UUID,
+                RepiBandProtocol.VEEPOO_ALT_CHAR_UUID,
+                RepiBandProtocol.HM10_SERIAL_CHAR_UUID,
+                RepiBandProtocol.VENDOR_FFF1_CHAR_UUID,
+                RepiBandProtocol.VENDOR_FFF2_CHAR_UUID,
+                RepiBandProtocol.VENDOR_FEE1_CHAR_UUID
+            )
+
+            for (service in gatt.services) {
+                for (char in service.characteristics) {
+                    val writable = isCharacteristicWritable(char)
+                    val readable = isCharacteristicReadable(char)
+                    val notifiable = isCharacteristicNotifiable(char)
+                    val propsLabel = buildList {
+                        if (readable) add("READ")
+                        if ((char.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0) add("WRITE")
+                        if ((char.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) add("WRITE_NR")
+                        if (notifiable) add("NOTIFY")
+                    }.joinToString("/").ifEmpty { "NONE" }
+
+                    val info = BleGattCharacteristicInfo(
+                        serviceUuid = service.uuid.toString(),
+                        characteristicUuid = char.uuid.toString(),
+                        shortUuid = shortUuid(char.uuid),
+                        isWritable = writable,
+                        isReadable = readable,
+                        isNotifiable = notifiable,
+                        propertiesLabel = propsLabel
+                    )
+                    allInfos.add(info)
+
+                    when (char.uuid) {
+                        RepiBandProtocol.REPI_NAV_CHAR_UUID -> if (writable && foundRepiNav == null) foundRepiNav = char
+                        RepiBandProtocol.REPI_HAPTIC_CHAR_UUID -> if (writable && foundRepiHaptic == null) foundRepiHaptic = char
+                        RepiBandProtocol.NEW_ALERT_CHAR_UUID -> if (writable && foundNewAlert == null) foundNewAlert = char
+                        RepiBandProtocol.ALERT_LEVEL_CHAR_UUID -> if (writable && foundImmediateAlert == null) foundImmediateAlert = char
+                        RepiBandProtocol.NORDIC_UART_RX_CHAR_UUID -> if (writable && foundNordicRx == null) foundNordicRx = char
+                        RepiBandProtocol.BATTERY_LEVEL_CHAR_UUID -> if (readable && foundBattery == null) foundBattery = char
+                    }
+
+                    if (writable) {
+                        if (char.uuid in preferredVendorUuids && preferredVendorChar == null) {
+                            preferredVendorChar = char to info
+                        } else if (service.uuid !in RepiBandProtocol.CORE_NON_COMMAND_SERVICE_UUIDS && anyVendorWritable == null) {
+                            anyVendorWritable = char to info
+                        }
+                    }
+                }
+            }
+
+            repiNavChar = foundRepiNav
+            repiHapticChar = foundRepiHaptic
+            newAlertChar = foundNewAlert
+            immediateAlertChar = foundImmediateAlert
+            nordicUartRxChar = foundNordicRx
+            batteryChar = foundBattery
+            discoveredCharsInfo = allInfos
+
+            val chosenFallback = preferredVendorChar ?: anyVendorWritable
+            customWritableChar = chosenFallback?.first
+            customWritableInfo = chosenFallback?.second
+
+            if (hasConnectPermission()) {
+                foundBattery?.let { gatt.readCharacteristic(it) }
+                gatt.readRemoteRssi()
+                gatt.requestMtu(247)
             }
 
             publishConnectedState()
@@ -572,7 +760,7 @@ class RepiBandBleManager(private val context: Context) {
             characteristic: BluetoothGattCharacteristic,
             status: Int
         ) {
-            writeCompletionSignal?.complete()
+            writeCompletionSignal?.complete(status)
         }
 
         override fun onReadRemoteRssi(gatt: BluetoothGatt, rssi: Int, status: Int) {
@@ -590,7 +778,15 @@ class RepiBandBleManager(private val context: Context) {
             if (newAlertChar != null) add("AlertNotif 0x2A46")
             if (immediateAlertChar != null) add("ImmediateAlert 0x2A06")
             if (nordicUartRxChar != null) add("Nordic UART")
-        }.ifEmpty { listOf("Generic GATT") }
+            customWritableInfo?.let { info ->
+                if (repiNavChar == null && newAlertChar == null && nordicUartRxChar == null) {
+                    add("Vendor ${info.shortUuid}")
+                }
+            }
+            if (RepiNavigationService.hasNotificationPermission(context)) {
+                add("Watch Mirror")
+            }
+        }.ifEmpty { listOf("Generic GATT (Read-Only)") }
 
         _connectionState.value = BleConnectionState.Connected(
             deviceName = activeDeviceName,
@@ -598,12 +794,37 @@ class RepiBandBleManager(private val context: Context) {
             mtu = negotiatedMtu,
             batteryPercent = batteryLevel,
             rssi = lastRssi,
-            supportedChannels = channels
+            supportedChannels = channels,
+            discoveredCharacteristics = discoveredCharsInfo,
+            selectedCustomTarget = customWritableInfo
         )
     }
 
-    private fun findChar(gatt: BluetoothGatt, serviceUuid: UUID, charUuid: UUID): BluetoothGattCharacteristic? {
-        return gatt.getService(serviceUuid)?.getCharacteristic(charUuid)
+    private fun isCharacteristicWritable(char: BluetoothGattCharacteristic): Boolean {
+        return (char.properties and (
+            BluetoothGattCharacteristic.PROPERTY_WRITE or
+                BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE
+            )) != 0
+    }
+
+    private fun isCharacteristicReadable(char: BluetoothGattCharacteristic): Boolean {
+        return (char.properties and BluetoothGattCharacteristic.PROPERTY_READ) != 0
+    }
+
+    private fun isCharacteristicNotifiable(char: BluetoothGattCharacteristic): Boolean {
+        return (char.properties and (
+            BluetoothGattCharacteristic.PROPERTY_NOTIFY or
+                BluetoothGattCharacteristic.PROPERTY_INDICATE
+            )) != 0
+    }
+
+    private fun shortUuid(uuid: UUID): String {
+        val str = uuid.toString().uppercase()
+        return if (str.endsWith("-0000-1000-8000-00805F9B34FB") && str.startsWith("0000")) {
+            "0x${str.substring(4, 8)}"
+        } else {
+            str.substring(0, 8)
+        }
     }
 
     @SuppressLint("MissingPermission")

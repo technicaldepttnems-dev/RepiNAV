@@ -1,5 +1,7 @@
 package com.example.service
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,10 +9,13 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 
@@ -27,7 +32,7 @@ class RepiNavigationService : Service() {
 
         val instruction = intent?.getStringExtra(EXTRA_INSTRUCTION) ?: "Active Repi Band Navigation"
         val distance = intent?.getStringExtra(EXTRA_DISTANCE) ?: ""
-        ensureChannel()
+        ensureChannel(this)
 
         val notification = buildNotification(instruction, distance)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -41,22 +46,6 @@ class RepiNavigationService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
         return START_STICKY
-    }
-
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = getSystemService(NotificationManager::class.java)
-            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-                val channel = NotificationChannel(
-                    CHANNEL_ID,
-                    getString(R.string.notification_channel_name),
-                    NotificationManager.IMPORTANCE_LOW
-                ).apply {
-                    description = getString(R.string.notification_channel_desc)
-                }
-                manager.createNotificationChannel(channel)
-            }
-        }
     }
 
     private fun buildNotification(instruction: String, distance: String): Notification {
@@ -81,11 +70,82 @@ class RepiNavigationService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "repinav_active_channel"
+        private const val ALERT_CHANNEL_ID = "repinav_turn_alerts"
         private const val NOTIFICATION_ID = 4091
+        private const val TURN_ALERT_NOTIFICATION_ID = 4092
         const val ACTION_START = "com.example.action.START_NAV"
         const val ACTION_STOP = "com.example.action.STOP_NAV"
         const val EXTRA_INSTRUCTION = "extra_instruction"
         const val EXTRA_DISTANCE = "extra_distance"
+
+        private fun ensureChannel(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val manager = context.getSystemService(NotificationManager::class.java) ?: return
+                if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+                    val channel = NotificationChannel(
+                        CHANNEL_ID,
+                        context.getString(R.string.notification_channel_name),
+                        NotificationManager.IMPORTANCE_LOW
+                    ).apply {
+                        description = context.getString(R.string.notification_channel_desc)
+                    }
+                    manager.createNotificationChannel(channel)
+                }
+                if (manager.getNotificationChannel(ALERT_CHANNEL_ID) == null) {
+                    val alertChannel = NotificationChannel(
+                        ALERT_CHANNEL_ID,
+                        context.getString(R.string.alert_channel_name),
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = context.getString(R.string.alert_channel_desc)
+                        enableVibration(true)
+                    }
+                    manager.createNotificationChannel(alertChannel)
+                }
+            }
+        }
+
+        fun hasNotificationPermission(context: Context): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        fun postTurnAlertNotification(context: Context, title: String, body: String): Boolean {
+            if (!hasNotificationPermission(context)) return false
+            ensureChannel(context)
+
+            val openIntent = PendingIntent.getActivity(
+                context,
+                1,
+                Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val notification = NotificationCompat.Builder(context, ALERT_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_menu_directions)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(false)
+                .setContentIntent(openIntent)
+                .build()
+
+            return try {
+                NotificationManagerCompat.from(context).notify(TURN_ALERT_NOTIFICATION_ID, notification)
+                true
+            } catch (_: SecurityException) {
+                false
+            }
+        }
 
         fun startOrUpdate(context: Context, instruction: String, distance: String) {
             val intent = Intent(context, RepiNavigationService::class.java).apply {

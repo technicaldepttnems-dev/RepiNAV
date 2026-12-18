@@ -318,6 +318,14 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { prefsRepo.clearPairedDevice() }
     }
 
+    fun selectGattTarget(info: com.example.ble.BleGattCharacteristicInfo) {
+        bleManager.selectWritableCharacteristic(info)
+    }
+
+    fun onNotificationPermissionGranted() {
+        bleManager.refreshConnectedChannels()
+    }
+
     fun setWearablesOnlyFilter(enabled: Boolean) {
         _wearablesOnlyFilter.value = enabled
     }

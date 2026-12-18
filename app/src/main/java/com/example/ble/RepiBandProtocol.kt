@@ -27,11 +27,28 @@ object RepiBandProtocol {
     val NORDIC_UART_SERVICE_UUID: UUID = UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e")
     val NORDIC_UART_RX_CHAR_UUID: UUID = UUID.fromString("6e400002-b5a3-f393-e0a9-e50e24dcca9e")
 
+    // Veepoo / H Band & common white-label smartband vendor UUIDs
+    val VEEPOO_SERVICE_UUID: UUID = UUID.fromString("f0080001-0451-4000-b000-000000000000")
+    val VEEPOO_WRITE_CHAR_UUID: UUID = UUID.fromString("f0080003-0451-4000-b000-000000000000")
+    val VEEPOO_ALT_CHAR_UUID: UUID = UUID.fromString("f0080002-0451-4000-b000-000000000000")
+    val HM10_SERIAL_CHAR_UUID: UUID = UUID.fromString("0000ffe1-0000-1000-8000-00805f9b34fb")
+    val VENDOR_FFF1_CHAR_UUID: UUID = UUID.fromString("0000fff1-0000-1000-8000-00805f9b34fb")
+    val VENDOR_FFF2_CHAR_UUID: UUID = UUID.fromString("0000fff2-0000-1000-8000-00805f9b34fb")
+    val VENDOR_FEE1_CHAR_UUID: UUID = UUID.fromString("0000fee1-0000-1000-8000-00805f9b34fb")
+
+    // Standard GAP/GATT/DeviceInfo/Battery services that should not be auto-selected as command channels
+    val CORE_NON_COMMAND_SERVICE_UUIDS: Set<UUID> = setOf(
+        UUID.fromString("00001800-0000-1000-8000-00805f9b34fb"),
+        UUID.fromString("00001801-0000-1000-8000-00805f9b34fb"),
+        UUID.fromString("0000180a-0000-1000-8000-00805f9b34fb"),
+        UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb")
+    )
+
     // Battery Service
     val BATTERY_SERVICE_UUID: UUID = UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb")
     val BATTERY_LEVEL_CHAR_UUID: UUID = UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb")
 
-    val CANDIDATE_NAME_PREFIXES = listOf("repi", "mi band", "smart band", "zepp", "amazfit", "band", "watch")
+    val CANDIDATE_NAME_PREFIXES = listOf("repi", "mi band", "smart band", "zepp", "amazfit", "band", "watch", "h band", "veepoo")
 
     enum class ManeuverType(
         val opcode: Byte,

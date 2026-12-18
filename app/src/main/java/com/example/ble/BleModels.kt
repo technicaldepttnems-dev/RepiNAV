@@ -9,6 +9,16 @@ data class BleDeviceUiModel(
     val lastSeenMs: Long = System.currentTimeMillis()
 )
 
+data class BleGattCharacteristicInfo(
+    val serviceUuid: String,
+    val characteristicUuid: String,
+    val shortUuid: String,
+    val isWritable: Boolean,
+    val isReadable: Boolean,
+    val isNotifiable: Boolean,
+    val propertiesLabel: String
+)
+
 sealed class BleConnectionState {
     data object Disconnected : BleConnectionState()
     data object Scanning : BleConnectionState()
@@ -20,7 +30,9 @@ sealed class BleConnectionState {
         val mtu: Int,
         val batteryPercent: Int?,
         val rssi: Int?,
-        val supportedChannels: List<String>
+        val supportedChannels: List<String>,
+        val discoveredCharacteristics: List<BleGattCharacteristicInfo> = emptyList(),
+        val selectedCustomTarget: BleGattCharacteristicInfo? = null
     ) : BleConnectionState()
     data class Error(val message: String) : BleConnectionState()
 }
