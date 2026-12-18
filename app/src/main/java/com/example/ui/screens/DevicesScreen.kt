@@ -34,12 +34,15 @@ import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.BluetoothDisabled
 import androidx.compose.material.icons.rounded.BluetoothSearching
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -95,6 +98,8 @@ fun DevicesScreen(
     val logs by viewModel.transmissionLogs.collectAsStateWithLifecycle()
     val wearablesOnly by viewModel.wearablesOnlyFilter.collectAsStateWithLifecycle()
     val watchMirrorEnabled by viewModel.watchMirrorEnabled.collectAsStateWithLifecycle()
+    val watchAudioStatus by viewModel.watchAudioStatus.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
 
     val blePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -402,6 +407,117 @@ fun DevicesScreen(
                                     Text("Test Watch Alert Push")
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // 1c. Watch Speaker Voice Alerts (Bluetooth Audio A2DP / Call SCO)
+            item {
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (watchAudioStatus.isBluetoothAudioConnected) {
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        }
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (watchAudioStatus.isBluetoothAudioConnected) {
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.VolumeUp,
+                                    contentDescription = null,
+                                    tint = if (watchAudioStatus.isBluetoothAudioConnected) {
+                                        MaterialTheme.colorScheme.secondary
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = "Watch Speaker Voice Alerts",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Text(
+                                        text = watchAudioStatus.routeSummary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (watchAudioStatus.isBluetoothAudioConnected) {
+                                            MaterialTheme.colorScheme.secondary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = prefs.voiceAlertsEnabled,
+                                onCheckedChange = { viewModel.setVoiceAlertsEnabled(it) },
+                                modifier = Modifier.testTag("devices_voice_alerts_switch")
+                            )
+                        }
+
+                        Text(
+                            text = "Reads speed warnings, camera alerts, and turn cues aloud via the smartwatch speaker. Pair REPI Band Audio / Call Audio in Android Bluetooth settings.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                "auto" to "Auto",
+                                "a2dp" to "Media (A2DP)",
+                                "sco" to "Call Audio (SCO)"
+                            ).forEach { (mode, label) ->
+                                FilterChip(
+                                    selected = prefs.watchAudioRouteMode == mode,
+                                    onClick = { viewModel.setWatchAudioRouteMode(mode) },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("devices_audio_route_$mode")
+                                )
+                            }
+                        }
+
+                        FilledTonalButton(
+                            onClick = { viewModel.testWatchSpeaker() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("test_watch_speaker_button")
+                        ) {
+                            Icon(
+                                Icons.Rounded.VolumeUp,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Test Watch Speaker")
                         }
                     }
                 }
@@ -759,8 +875,43 @@ fun DevicesScreen(
                                         .height(48.dp)
                                         .testTag("test_maneuver_${maneuver.name.lowercase()}")
                                 ) {
-                                    Text(if (dist > 0) "${maneuver.shortLabel} ${dist}m" else maneuver.shortLabel)
+                                    Text(
+                                        if (dist > 0) "${maneuver.watchSymbol} ${maneuver.shortLabel} ${dist}m"
+                                        else "${maneuver.watchSymbol} ${maneuver.shortLabel}"
+                                    )
                                 }
+                            }
+                        }
+
+                        Text(
+                            text = "Speed & Traffic Camera Alerts",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.error
+                        )
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = { viewModel.sendTestSpeedAlert() },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("test_speed_limit_alert")
+                            ) {
+                                Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("⚠ Speed Limit 65/50")
+                            }
+                            FilledTonalButton(
+                                onClick = { viewModel.sendTestCameraAlert() },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("test_camera_alert")
+                            ) {
+                                Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("◉ Speed Camera 250m")
                             }
                         }
 

@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.audio.VoiceAlertManager
+import com.example.audio.WatchAudioStatus
 import com.example.ble.BleConnectionState
 import com.example.ble.BleDeviceUiModel
 import com.example.ble.BleTransmissionLog
@@ -17,6 +19,7 @@ import com.example.navigation.LatLngPoint
 import com.example.navigation.NavigationEngine
 import com.example.navigation.NavigationUiState
 import com.example.navigation.PlaceSearchResult
+import com.example.navigation.RoadHazardRepository
 import com.example.navigation.RouteStep
 import com.example.navigation.RoutingRepository
 import com.example.service.RepiNavigationService
@@ -35,8 +38,10 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
 
     private val prefsRepo = UserPreferencesRepository(application)
     val bleManager = RepiBandBleManager(application)
+    val voiceAlertManager = VoiceAlertManager(application)
     private val routingRepo = RoutingRepository()
-    val navigationEngine = NavigationEngine(application, bleManager, routingRepo)
+    private val roadHazardRepo = RoadHazardRepository()
+    val navigationEngine = NavigationEngine(application, bleManager, routingRepo, roadHazardRepo, voiceAlertManager)
 
     val preferences: StateFlow<RepiUserPreferences> = prefsRepo.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, RepiUserPreferences())
@@ -47,6 +52,7 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
     val vibrationPulseEvent: StateFlow<Pair<Long, RepiBandProtocol.VibrationPattern>?> =
         bleManager.vibrationPulseEvent
     val watchMirrorEnabled: StateFlow<Boolean> = bleManager.watchMirrorEnabled
+    val watchAudioStatus: StateFlow<WatchAudioStatus> = voiceAlertManager.audioStatus
     val navState: StateFlow<NavigationUiState> = navigationEngine.uiState
 
     private val _destinationQuery = MutableStateFlow("")
@@ -87,6 +93,10 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
                     metric = prefs.useMetricUnits,
                     preTurnMeters = prefs.preTurnAlertMeters,
                     vibIntensity = prefs.vibrationIntensity
+                )
+                voiceAlertManager.updateSettings(
+                    voiceEnabled = prefs.voiceAlertsEnabled,
+                    audioRouteMode = prefs.watchAudioRouteMode
                 )
                 if (!autoReconnectAttempted &&
                     prefs.autoReconnect &&
@@ -185,6 +195,43 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
         _selectedOrigin.value = null
         _originQuery.value = ""
         _originResults.value = emptyList()
+    }
+
+    fun setOriginFromMap(place: PlaceSearchResult) {
+        selectOrigin(place)
+        if (_selectedDestination.value != null) {
+            calculateRoute(fallbackToSearchFirst = false)
+        }
+    }
+
+    fun setDestinationFromMap(place: PlaceSearchResult) {
+        selectDestination(place)
+        if (_selectedOrigin.value != null || navState.value.currentLocation != null) {
+            calculateRoute(fallbackToSearchFirst = false)
+        }
+    }
+
+    fun swapOriginAndDestination() {
+        val currentDest = _selectedDestination.value
+        val currentOrigin = _selectedOrigin.value ?: navState.value.currentLocation?.let { loc ->
+            PlaceSearchResult("Current GPS", "Current GPS", loc)
+        }
+        if (currentDest == null && currentOrigin == null) return
+
+        _selectedOrigin.value = currentDest
+        _originQuery.value = currentDest?.shortName ?: ""
+        _selectedDestination.value = currentOrigin
+        _destinationQuery.value = currentOrigin?.shortName ?: ""
+        _originResults.value = emptyList()
+        _destinationResults.value = emptyList()
+
+        if (_selectedDestination.value != null && (_selectedOrigin.value != null || navState.value.currentLocation != null)) {
+            calculateRoute(fallbackToSearchFirst = false)
+        }
+    }
+
+    suspend fun reverseGeocodePoint(point: LatLngPoint): PlaceSearchResult? {
+        return routingRepo.reverseGeocode(point).getOrNull()
     }
 
     fun calculateRoute(fallbackToSearchFirst: Boolean = true) {
@@ -335,6 +382,49 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
         return bleManager.sendWatchMirrorTestAlert()
     }
 
+    fun refreshNearbyHazards() {
+        val target = navState.value.currentLocation
+            ?: navState.value.activeRoute?.steps?.firstOrNull()?.maneuverLocation
+            ?: return
+        navigationEngine.refreshRoadHazards(target, force = true)
+    }
+
+    fun sendTestSpeedAlert() {
+        val limit = navState.value.roadSpeedLimitKmh ?: 50
+        val road = navState.value.speedLimitRoadName ?: navState.value.currentStreet.ifBlank { "Vo Van Kiet" }
+        val overSpeed = limit + 15
+        bleManager.sendSpeedLimitAlert(
+            currentSpeedKmh = overSpeed,
+            speedLimitKmh = limit,
+            roadName = road
+        )
+        voiceAlertManager.speakSpeedWarning(overSpeed, limit)
+    }
+
+    fun sendTestCameraAlert() {
+        val cam = navState.value.nearestCamera
+        val dist = navState.value.nearestCameraDistanceMeters ?: 250
+        val camLimit = cam?.maxSpeedKmh ?: navState.value.roadSpeedLimitKmh ?: 50
+        bleManager.sendTrafficCameraAlert(
+            cameraLabel = cam?.typeLabel ?: "Speed Camera",
+            formattedDistance = DistanceFormatter.format(dist, preferences.value.useMetricUnits),
+            cameraSpeedLimitKmh = camLimit
+        )
+        voiceAlertManager.speakCameraWarning(dist, camLimit)
+    }
+
+    fun testWatchSpeaker() {
+        voiceAlertManager.speakWatchSpeakerTest()
+    }
+
+    fun setVoiceAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setVoiceAlertsEnabled(enabled) }
+    }
+
+    fun setWatchAudioRouteMode(mode: String) {
+        viewModelScope.launch { prefsRepo.setWatchAudioRouteMode(mode) }
+    }
+
     fun setWearablesOnlyFilter(enabled: Boolean) {
         _wearablesOnlyFilter.value = enabled
     }
@@ -377,5 +467,6 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
         super.onCleared()
         navigationEngine.stopLocationTracking()
         bleManager.stopScan()
+        voiceAlertManager.release()
     }
 }

@@ -98,4 +98,14 @@ class RepiProtocolAndNavigationTest {
         val dist = p1.distanceMetersTo(p2)
         assertTrue(dist in 105.0..118.0)
     }
+
+    @Test
+    fun parseMaxSpeedAndWatchSymbols_areValid() {
+        assertEquals(50, com.example.navigation.RoadHazardRepository.parseMaxSpeedKmh("50"))
+        assertEquals(60, com.example.navigation.RoadHazardRepository.parseMaxSpeedKmh("60 km/h"))
+        assertEquals(48, com.example.navigation.RoadHazardRepository.parseMaxSpeedKmh("30 mph"))
+        assertEquals(50, com.example.navigation.RoadHazardRepository.parseMaxSpeedKmh("VN:urban"))
+        assertEquals("←", RepiBandProtocol.ManeuverType.TURN_LEFT.watchSymbol)
+        assertEquals("→", RepiBandProtocol.ManeuverType.TURN_RIGHT.watchSymbol)
+    }
 }

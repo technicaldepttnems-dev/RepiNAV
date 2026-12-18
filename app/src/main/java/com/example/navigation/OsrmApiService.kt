@@ -68,6 +68,13 @@ interface NominatimApi {
         @Query("format") format: String = "json",
         @Query("limit") limit: Int = 5
     ): List<NominatimPlaceDto>
+
+    @GET("reverse")
+    suspend fun reverseGeocode(
+        @Query("lat") lat: Double,
+        @Query("lon") lon: Double,
+        @Query("format") format: String = "json"
+    ): NominatimPlaceDto
 }
 
 interface OsrmApi {
@@ -141,6 +148,20 @@ class RoutingRepository {
                     )
                 }
             }
+        }
+    }
+
+    suspend fun reverseGeocode(point: LatLngPoint): Result<PlaceSearchResult> {
+        return runCatching {
+            val dto = nominatimApi.reverseGeocode(lat = point.lat, lon = point.lng)
+            val lat = dto.lat.toDoubleOrNull() ?: point.lat
+            val lon = dto.lon.toDoubleOrNull() ?: point.lng
+            val short = dto.displayName.split(",").take(2).joinToString(",").trim()
+            PlaceSearchResult(
+                displayName = dto.displayName,
+                shortName = short.ifBlank { String.format("%.5f, %.5f", lat, lon) },
+                location = LatLngPoint(lat, lon)
+            )
         }
     }
 

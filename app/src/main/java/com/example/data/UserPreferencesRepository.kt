@@ -21,7 +21,9 @@ data class RepiUserPreferences(
     val preTurnAlertMeters: Int = 150,
     val useMetricUnits: Boolean = true,
     val travelProfile: String = "driving",
-    val darkCockpitTheme: Boolean = true
+    val darkCockpitTheme: Boolean = true,
+    val voiceAlertsEnabled: Boolean = true,
+    val watchAudioRouteMode: String = "auto" // "auto", "a2dp", "sco"
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -35,6 +37,8 @@ class UserPreferencesRepository(private val context: Context) {
         val USE_METRIC_UNITS = booleanPreferencesKey("use_metric_units")
         val TRAVEL_PROFILE = stringPreferencesKey("travel_profile")
         val DARK_COCKPIT_THEME = booleanPreferencesKey("dark_cockpit_theme")
+        val VOICE_ALERTS_ENABLED = booleanPreferencesKey("voice_alerts_enabled")
+        val WATCH_AUDIO_ROUTE_MODE = stringPreferencesKey("watch_audio_route_mode")
     }
 
     val preferencesFlow: Flow<RepiUserPreferences> = context.dataStore.data.map { prefs ->
@@ -46,7 +50,9 @@ class UserPreferencesRepository(private val context: Context) {
             preTurnAlertMeters = prefs[Keys.PRE_TURN_ALERT_METERS] ?: 150,
             useMetricUnits = prefs[Keys.USE_METRIC_UNITS] ?: true,
             travelProfile = prefs[Keys.TRAVEL_PROFILE] ?: "driving",
-            darkCockpitTheme = prefs[Keys.DARK_COCKPIT_THEME] ?: true
+            darkCockpitTheme = prefs[Keys.DARK_COCKPIT_THEME] ?: true,
+            voiceAlertsEnabled = prefs[Keys.VOICE_ALERTS_ENABLED] ?: true,
+            watchAudioRouteMode = prefs[Keys.WATCH_AUDIO_ROUTE_MODE] ?: "auto"
         )
     }
 
@@ -86,5 +92,13 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setDarkCockpitTheme(dark: Boolean) {
         context.dataStore.edit { it[Keys.DARK_COCKPIT_THEME] = dark }
+    }
+
+    suspend fun setVoiceAlertsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.VOICE_ALERTS_ENABLED] = enabled }
+    }
+
+    suspend fun setWatchAudioRouteMode(mode: String) {
+        context.dataStore.edit { it[Keys.WATCH_AUDIO_ROUTE_MODE] = mode }
     }
 }

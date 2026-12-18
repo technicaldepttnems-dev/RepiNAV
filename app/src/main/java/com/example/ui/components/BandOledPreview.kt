@@ -234,6 +234,32 @@ fun BandOledPreview(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val limit = navState.roadSpeedLimitKmh
+                        val camDist = navState.nearestCameraDistanceMeters
+                        if (limit != null || camDist != null) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (limit != null) {
+                                    Text(
+                                        text = "${navState.currentSpeedKmh}/${limit} km/h",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (navState.isOverSpeedLimit) Color(0xFFFF5252) else EmeraldPulse
+                                    )
+                                }
+                                if (camDist != null && camDist <= 1000) {
+                                    Text(
+                                        text = "◉ CAM ${DistanceFormatter.format(camDist, useMetricUnits)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SignalAmber
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

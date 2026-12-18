@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import com.example.audio.VoiceAlertManager
 import com.example.ble.RepiBandBleManager
 import com.example.ble.RepiBandProtocol
 import com.google.android.gms.location.LocationCallback
@@ -33,7 +34,9 @@ import kotlin.math.roundToInt
 class NavigationEngine(
     private val context: Context,
     private val bleManager: RepiBandBleManager,
-    private val routingRepository: RoutingRepository
+    private val routingRepository: RoutingRepository,
+    private val roadHazardRepository: RoadHazardRepository = RoadHazardRepository(),
+    private val voiceAlertManager: VoiceAlertManager? = null
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -43,11 +46,16 @@ class NavigationEngine(
     val uiState: StateFlow<NavigationUiState> = _uiState.asStateFlow()
 
     private var simulationJob: Job? = null
+    private var hazardFetchJob: Job? = null
     private var locationUpdatesActive = false
 
     // Alert deduplication keys: "stepIndex:AlertStage"
     private val triggeredAlerts = mutableSetOf<String>()
+    private val alertedCameraIds = mutableSetOf<Long>()
     private var lastTelemetryPushMs: Long = 0L
+    private var lastHazardFetchLocation: LatLngPoint? = null
+    private var lastHazardFetchTimeMs: Long = 0L
+    private var lastSpeedAlertTimeMs: Long = 0L
 
     private var useMetricUnits: Boolean = true
     private var preTurnThresholdMeters: Int = 150
@@ -111,15 +119,23 @@ class NavigationEngine(
             val speedKmh = if (loc.hasSpeed()) (loc.speed * 3.6f).roundToInt() else 0
 
             _uiState.update {
+                val limit = it.roadSpeedLimitKmh
+                val over = limit != null && !it.isSimulating && speedKmh > limit + 3
                 it.copy(
                     currentLocation = point,
                     currentSpeedKmh = if (it.isSimulating) it.currentSpeedKmh else speedKmh,
+                    isOverSpeedLimit = over,
                     gpsStatusText = "Live GPS (${String.format("%.4f, %.4f", point.lat, point.lng)})"
                 )
             }
 
+            refreshRoadHazards(point, force = false)
+
             if (_uiState.value.isNavigating && !_uiState.value.isSimulating) {
                 processGpsProgress(point, speedKmh)
+                evaluateSpeedAndCameras(point, speedKmh)
+            } else if (!_uiState.value.isSimulating) {
+                evaluateNearestCameraOnly(point)
             }
         }
     }
@@ -153,6 +169,7 @@ class NavigationEngine(
                     errorMessage = null
                 )
             }
+            refreshRoadHazards(origin, force = true)
         }.onFailure { err ->
             _uiState.update {
                 it.copy(
@@ -168,6 +185,8 @@ class NavigationEngine(
         val route = _uiState.value.activeRoute ?: return
         simulationJob?.cancel()
         triggeredAlerts.clear()
+        alertedCameraIds.clear()
+        lastSpeedAlertTimeMs = 0L
 
         if (route.steps.isEmpty()) return
 
@@ -348,6 +367,8 @@ class NavigationEngine(
                         speedKmh = simSpeed,
                         stage = stage
                     )
+                    refreshRoadHazards(upcoming.maneuverLocation, force = false)
+                    evaluateSpeedAndCameras(upcoming.maneuverLocation, simSpeed)
                     delay(1700L)
                 }
             }
@@ -421,12 +442,107 @@ class NavigationEngine(
 
         if (stage != RepiBandProtocol.AlertStage.CRUISE && triggeredAlerts.add(key)) {
             bleManager.sendTurnAlert(packet, formattedDist, vibrationIntensity)
+            if (stage == RepiBandProtocol.AlertStage.PREPARE_150M ||
+                stage == RepiBandProtocol.AlertStage.IMMEDIATE_40M ||
+                stage == RepiBandProtocol.AlertStage.ARRIVED
+            ) {
+                voiceAlertManager?.speakTurnInstruction(step.instruction, formattedDist)
+            }
             lastTelemetryPushMs = System.currentTimeMillis()
         } else {
             val now = System.currentTimeMillis()
             if (now - lastTelemetryPushMs >= 1500L) {
                 bleManager.sendNavigationInstruction(packet, formattedDist)
                 lastTelemetryPushMs = now
+            }
+        }
+    }
+
+    fun refreshRoadHazards(location: LatLngPoint, force: Boolean = true) {
+        val now = System.currentTimeMillis()
+        val prevLoc = lastHazardFetchLocation
+        if (!force && prevLoc != null) {
+            val movedMeters = prevLoc.distanceMetersTo(location)
+            if (movedMeters < 250.0 || (now - lastHazardFetchTimeMs) < 15_000L) {
+                return
+            }
+        }
+        lastHazardFetchLocation = location
+        lastHazardFetchTimeMs = now
+
+        hazardFetchJob?.cancel()
+        hazardFetchJob = scope.launch {
+            _uiState.update { it.copy(isFetchingHazards = true) }
+            roadHazardRepository.fetchNearbyHazards(location)
+                .onSuccess { snapshot ->
+                    val nearest = snapshot.cameras.firstOrNull()
+                    val nearestDist = nearest?.location?.distanceMetersTo(location)?.roundToInt()
+                    _uiState.update { state ->
+                        val over = snapshot.speedLimitKmh != null && state.currentSpeedKmh > snapshot.speedLimitKmh + 3
+                        state.copy(
+                            roadSpeedLimitKmh = snapshot.speedLimitKmh,
+                            speedLimitRoadName = snapshot.speedLimitRoadName,
+                            isOverSpeedLimit = over,
+                            nearbyCameras = snapshot.cameras,
+                            nearestCamera = nearest,
+                            nearestCameraDistanceMeters = nearestDist,
+                            isFetchingHazards = false
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isFetchingHazards = false) }
+                }
+        }
+    }
+
+    private fun evaluateNearestCameraOnly(point: LatLngPoint) {
+        val cameras = _uiState.value.nearbyCameras
+        if (cameras.isEmpty()) return
+        val nearest = cameras.minByOrNull { it.location.distanceMetersTo(point) } ?: return
+        val dist = nearest.location.distanceMetersTo(point).roundToInt()
+        _uiState.update {
+            it.copy(
+                nearestCamera = nearest,
+                nearestCameraDistanceMeters = dist
+            )
+        }
+    }
+
+    private fun evaluateSpeedAndCameras(point: LatLngPoint, speedKmh: Int) {
+        val state = _uiState.value
+        val nearest = state.nearbyCameras.minByOrNull { it.location.distanceMetersTo(point) }
+        val nearestDist = nearest?.location?.distanceMetersTo(point)?.roundToInt()
+        val limit = state.roadSpeedLimitKmh
+        val overSpeed = limit != null && speedKmh > limit + 3
+
+        _uiState.update {
+            it.copy(
+                nearestCamera = nearest,
+                nearestCameraDistanceMeters = nearestDist,
+                isOverSpeedLimit = overSpeed
+            )
+        }
+
+        if (nearest != null && nearestDist != null && nearestDist <= 400 && alertedCameraIds.add(nearest.id)) {
+            bleManager.sendTrafficCameraAlert(
+                cameraLabel = nearest.typeLabel,
+                formattedDistance = DistanceFormatter.format(nearestDist, useMetricUnits),
+                cameraSpeedLimitKmh = nearest.maxSpeedKmh
+            )
+            voiceAlertManager?.speakCameraWarning(nearestDist, nearest.maxSpeedKmh)
+        }
+
+        if (overSpeed && limit != null) {
+            val now = System.currentTimeMillis()
+            if (now - lastSpeedAlertTimeMs >= 20_000L) {
+                lastSpeedAlertTimeMs = now
+                bleManager.sendSpeedLimitAlert(
+                    currentSpeedKmh = speedKmh,
+                    speedLimitKmh = limit,
+                    roadName = state.speedLimitRoadName ?: state.currentStreet
+                )
+                voiceAlertManager?.speakSpeedWarning(speedKmh, limit)
             }
         }
     }

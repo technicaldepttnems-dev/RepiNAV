@@ -322,21 +322,124 @@ class RepiBandBleManager(private val context: Context) {
     fun sendWatchMirrorTestAlert(): Boolean {
         val posted = RepiNavigationService.postTurnAlertNotification(
             context = context,
-            title = "RepiNav • Turn Right 40m",
-            body = "Nguyen Hue St — Test alert for H Band / REPI Band"
+            title = "→ 40m • Turn right",
+            body = "Nguyen Hue St • RepiNav Watch Alert"
         )
         appendLog(
             channelName = "Watch Mirror (H Band)",
             uuid = "NOTIFY",
             payload = "TEST_MIRROR".toByteArray(Charsets.UTF_8),
             summary = if (posted) {
-                "Test notification posted — H Band will forward to REPI Band if RepiNav is enabled in H Band"
+                "Test icon alert posted (→ 40m • Turn right)"
             } else {
                 "Notification permission denied — tap Allow Notifications first"
             },
             status = if (posted) DeliveryStatus.SENT else DeliveryStatus.FAILED
         )
         return posted
+    }
+
+    fun sendSpeedLimitAlert(
+        currentSpeedKmh: Int,
+        speedLimitKmh: Int,
+        roadName: String
+    ) {
+        val title = "⚠ ${currentSpeedKmh}/${speedLimitKmh} km/h • OVER SPEED"
+        val body = "Limit ${speedLimitKmh} km/h on ${roadName.ifBlank { "this road" }}"
+        val packet = RepiBandProtocol.NavigationPacket(
+            maneuver = RepiBandProtocol.ManeuverType.OFF_ROUTE,
+            distanceMeters = 0,
+            alertStage = RepiBandProtocol.AlertStage.IMMEDIATE_40M,
+            etaMinutes = 0,
+            speedKmh = currentSpeedKmh,
+            instructionText = title,
+            streetName = body
+        )
+        val newAlertFrame = RepiBandProtocol.encodeNewAlertPayload(packet, "${speedLimitKmh}km/h")
+
+        if (_connectionState.value is BleConnectionState.Connected && activeGatt != null) {
+            newAlertChar?.let { char ->
+                writeQueue.trySend(
+                    GattWriteRequest(
+                        characteristic = char,
+                        payload = newAlertFrame,
+                        channelName = "SIG Speed Alert (0x2A46)",
+                        summary = title
+                    )
+                )
+            }
+        }
+        sendVibrationSignal(
+            pattern = RepiBandProtocol.VibrationPattern.LONG_BUZZ,
+            intensity = 2,
+            allowMirrorNotification = false
+        )
+        if (_watchMirrorEnabled.value) {
+            val posted = RepiNavigationService.postTurnAlertNotification(
+                context = context,
+                title = title,
+                body = body
+            )
+            appendLog(
+                channelName = "Speed Alert Mirror",
+                uuid = "SPEED",
+                payload = newAlertFrame,
+                summary = if (posted) "$title • $body" else "Speed alert triggered (allow Notifications to push to watch)",
+                status = if (posted) DeliveryStatus.SENT else DeliveryStatus.PREVIEW_ONLY
+            )
+        }
+    }
+
+    fun sendTrafficCameraAlert(
+        cameraLabel: String,
+        formattedDistance: String,
+        cameraSpeedLimitKmh: Int?
+    ) {
+        val limitSuffix = cameraSpeedLimitKmh?.let { " • Max ${it} km/h" } ?: ""
+        val title = "◉ CAM $formattedDistance$limitSuffix"
+        val body = "$cameraLabel ahead — watch speed"
+        val packet = RepiBandProtocol.NavigationPacket(
+            maneuver = RepiBandProtocol.ManeuverType.OFF_ROUTE,
+            distanceMeters = 0,
+            alertStage = RepiBandProtocol.AlertStage.IMMEDIATE_40M,
+            etaMinutes = 0,
+            speedKmh = cameraSpeedLimitKmh ?: 0,
+            instructionText = title,
+            streetName = body
+        )
+        val newAlertFrame = RepiBandProtocol.encodeNewAlertPayload(packet, formattedDistance)
+
+        if (_connectionState.value is BleConnectionState.Connected && activeGatt != null) {
+            newAlertChar?.let { char ->
+                writeQueue.trySend(
+                    GattWriteRequest(
+                        characteristic = char,
+                        payload = newAlertFrame,
+                        channelName = "SIG Camera Alert (0x2A46)",
+                        summary = title
+                    )
+                )
+            }
+        }
+        sendVibrationSignal(
+            pattern = RepiBandProtocol.VibrationPattern.URGENT_ALERT,
+            intensity = 2,
+            allowMirrorNotification = false
+        )
+        if (_watchMirrorEnabled.value) {
+            val posted = RepiNavigationService.postTurnAlertNotification(
+                context = context,
+                title = title,
+                body = body
+            )
+            appendLog(
+                channelName = "Camera Alert Mirror",
+                uuid = "CAMERA",
+                payload = newAlertFrame,
+                summary = if (posted) "$title • $body" else "Camera alert triggered (allow Notifications to push to watch)",
+                status = if (posted) DeliveryStatus.SENT else DeliveryStatus.PREVIEW_ONLY
+            )
+        }
     }
 
     /**
@@ -354,10 +457,11 @@ class RepiBandBleManager(private val context: Context) {
 
         val isConnected = _connectionState.value is BleConnectionState.Connected && activeGatt != null
         val street = packet.streetName.ifBlank { packet.instructionText }
+        val symbol = packet.maneuver.watchSymbol
         val mirrorTitle = if (formattedDistance.isNotBlank()) {
-            "$formattedDistance • ${packet.maneuver.shortLabel}"
+            "$symbol $formattedDistance • ${packet.maneuver.shortLabel}"
         } else {
-            packet.maneuver.shortLabel
+            "$symbol ${packet.maneuver.shortLabel}"
         }
 
         if (!isConnected) {

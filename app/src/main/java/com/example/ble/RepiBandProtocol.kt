@@ -53,20 +53,21 @@ object RepiBandProtocol {
     enum class ManeuverType(
         val opcode: Byte,
         val shortLabel: String,
+        val watchSymbol: String,
         val defaultPattern: VibrationPattern
     ) {
-        STRAIGHT(0x01, "Continue straight", VibrationPattern.SINGLE_PULSE),
-        SLIGHT_LEFT(0x02, "Bear left", VibrationPattern.DOUBLE_PULSE),
-        TURN_LEFT(0x03, "Turn left", VibrationPattern.DOUBLE_PULSE),
-        SHARP_LEFT(0x04, "Sharp left", VibrationPattern.LONG_BUZZ),
-        SLIGHT_RIGHT(0x05, "Bear right", VibrationPattern.TRIPLE_PULSE),
-        TURN_RIGHT(0x06, "Turn right", VibrationPattern.TRIPLE_PULSE),
-        SHARP_RIGHT(0x07, "Sharp right", VibrationPattern.LONG_BUZZ),
-        U_TURN(0x08, "Make a U-turn", VibrationPattern.URGENT_ALERT),
-        ROUNDABOUT(0x09, "Enter roundabout", VibrationPattern.DOUBLE_PULSE),
-        MERGE(0x0A, "Merge", VibrationPattern.SINGLE_PULSE),
-        ARRIVE(0x0B, "Arrive at destination", VibrationPattern.ARRIVAL_FANFARE),
-        OFF_ROUTE(0x0C, "Rerouting", VibrationPattern.URGENT_ALERT)
+        STRAIGHT(0x01, "Continue straight", "↑", VibrationPattern.SINGLE_PULSE),
+        SLIGHT_LEFT(0x02, "Bear left", "↖", VibrationPattern.DOUBLE_PULSE),
+        TURN_LEFT(0x03, "Turn left", "←", VibrationPattern.DOUBLE_PULSE),
+        SHARP_LEFT(0x04, "Sharp left", "⇐", VibrationPattern.LONG_BUZZ),
+        SLIGHT_RIGHT(0x05, "Bear right", "↗", VibrationPattern.TRIPLE_PULSE),
+        TURN_RIGHT(0x06, "Turn right", "→", VibrationPattern.TRIPLE_PULSE),
+        SHARP_RIGHT(0x07, "Sharp right", "⇒", VibrationPattern.LONG_BUZZ),
+        U_TURN(0x08, "Make a U-turn", "↩", VibrationPattern.URGENT_ALERT),
+        ROUNDABOUT(0x09, "Enter roundabout", "↻", VibrationPattern.DOUBLE_PULSE),
+        MERGE(0x0A, "Merge", "⇄", VibrationPattern.SINGLE_PULSE),
+        ARRIVE(0x0B, "Arrive at destination", "★", VibrationPattern.ARRIVAL_FANFARE),
+        OFF_ROUTE(0x0C, "Rerouting", "⚠", VibrationPattern.URGENT_ALERT)
     }
 
     enum class AlertStage(val code: Byte, val label: String) {

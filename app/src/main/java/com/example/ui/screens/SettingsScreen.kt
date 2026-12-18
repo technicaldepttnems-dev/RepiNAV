@@ -36,6 +36,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val watchAudioStatus by viewModel.watchAudioStatus.collectAsStateWithLifecycle()
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -169,6 +170,50 @@ fun SettingsScreen(
                                     onClick = { viewModel.setPreTurnAlertMeters(meters) },
                                     label = { Text("${meters}m") },
                                     modifier = Modifier.testTag("preturn_$meters")
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Voice Alerts on Watch Speaker", style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    watchAudioStatus.routeSummary,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = prefs.voiceAlertsEnabled,
+                                onCheckedChange = { viewModel.setVoiceAlertsEnabled(it) },
+                                modifier = Modifier.testTag("voice_alerts_switch")
+                            )
+                        }
+
+                        Text(
+                            text = "Watch Audio Route",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                "auto" to "Auto",
+                                "a2dp" to "Media A2DP",
+                                "sco" to "Call SCO"
+                            ).forEach { (mode, label) ->
+                                FilterChip(
+                                    selected = prefs.watchAudioRouteMode == mode,
+                                    onClick = { viewModel.setWatchAudioRouteMode(mode) },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("audio_route_$mode")
                                 )
                             }
                         }

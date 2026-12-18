@@ -1,0 +1,246 @@
+package com.example.audio
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
+import android.os.Bundle
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.util.Locale
+import java.util.UUID
+
+data class WatchAudioStatus(
+    val isBluetoothAudioConnected: Boolean = false,
+    val hasMediaA2dp: Boolean = false,
+    val hasCallSco: Boolean = false,
+    val deviceName: String? = null,
+    val routeSummary: String = "Phone speaker (pair watch Bluetooth Audio for watch speaker)"
+)
+
+/**
+ * Speaks speed limit warnings, traffic camera alerts, and turn instructions aloud
+ * through the connected Bluetooth smartwatch speaker (A2DP media or HFP/SCO call audio)
+ * using Android TextToSpeech.
+ */
+class VoiceAlertManager(private val context: Context) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    private val _audioStatus = MutableStateFlow(WatchAudioStatus())
+    val audioStatus: StateFlow<WatchAudioStatus> = _audioStatus.asStateFlow()
+
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var vietnameseSupported = false
+    private var scoActive = false
+    private var enabled = true
+    private var routeMode = "auto" // "auto", "a2dp", "sco"
+
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            refreshAudioDevices()
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            refreshAudioDevices()
+        }
+    }
+
+    init {
+        audioManager?.registerAudioDeviceCallback(deviceCallback, null)
+        refreshAudioDevices()
+
+        tts = TextToSpeech(context.applicationContext) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                val engine = tts ?: return@TextToSpeech
+                val viLocale = Locale("vi", "VN")
+                val viCheck = engine.isLanguageAvailable(viLocale)
+                vietnameseSupported = viCheck >= TextToSpeech.LANG_AVAILABLE
+                engine.language = if (vietnameseSupported) viLocale else Locale.US
+                engine.setSpeechRate(1.02f)
+                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) {
+                        scope.launch { releaseScoIfNeeded() }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        scope.launch { releaseScoIfNeeded() }
+                    }
+                })
+                ttsReady = true
+            }
+        }
+    }
+
+    fun updateSettings(voiceEnabled: Boolean, audioRouteMode: String) {
+        enabled = voiceEnabled
+        routeMode = audioRouteMode
+        refreshAudioDevices()
+    }
+
+    fun refreshAudioDevices() {
+        val am = audioManager ?: return
+        val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        var a2dpDevice: AudioDeviceInfo? = null
+        var scoDevice: AudioDeviceInfo? = null
+
+        for (dev in outputs) {
+            when (dev.type) {
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                AudioDeviceInfo.TYPE_BLE_HEADSET,
+                AudioDeviceInfo.TYPE_BLE_SPEAKER -> if (a2dpDevice == null) a2dpDevice = dev
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> if (scoDevice == null) scoDevice = dev
+            }
+        }
+
+        val activeName = (a2dpDevice ?: scoDevice)?.productName?.toString()?.takeIf { it.isNotBlank() }
+        val connected = a2dpDevice != null || scoDevice != null
+        val summary = when {
+            a2dpDevice != null && scoDevice != null ->
+                "Watch Speaker: ${activeName ?: "Bluetooth"} (Media + Call Audio)"
+            a2dpDevice != null ->
+                "Watch Speaker: ${activeName ?: "Bluetooth"} (Media Audio)"
+            scoDevice != null ->
+                "Watch Speaker: ${activeName ?: "Bluetooth"} (Call Audio SCO)"
+            else ->
+                "Phone Speaker (pair REPI Band Audio in Android Bluetooth to hear on watch)"
+        }
+
+        _audioStatus.value = WatchAudioStatus(
+            isBluetoothAudioConnected = connected,
+            hasMediaA2dp = a2dpDevice != null,
+            hasCallSco = scoDevice != null,
+            deviceName = activeName,
+            routeSummary = summary
+        )
+    }
+
+    fun speakSpeedWarning(currentSpeedKmh: Int, speedLimitKmh: Int) {
+        val vi = "Chú ý quá tốc độ, đang chạy $currentSpeedKmh trên $speedLimitKmh ki lô mét trên giờ"
+        val en = "Speed warning, $currentSpeedKmh in a $speedLimitKmh kilometers per hour zone"
+        speak(vi, en)
+    }
+
+    fun speakCameraWarning(distanceMeters: Int, cameraSpeedLimitKmh: Int?) {
+        val viLimit = cameraSpeedLimitKmh?.let { ", tốc độ tối đa $it" } ?: ""
+        val enLimit = cameraSpeedLimitKmh?.let { ", limit $it" } ?: ""
+        val vi = "Phía trước $distanceMeters mét có camera phạt nguội$viLimit"
+        val en = "Traffic camera in $distanceMeters meters$enLimit"
+        speak(vi, en)
+    }
+
+    fun speakTurnInstruction(instructionEn: String, distanceText: String) {
+        val vi = "$distanceText, $instructionEn"
+        val en = "In $distanceText, $instructionEn"
+        speak(vi, en)
+    }
+
+    fun speakWatchSpeakerTest() {
+        val vi = "Kiểm tra loa đồng hồ RepiNav. Chú ý tốc độ tối đa 50 ki lô mét trên giờ."
+        val en = "RepiNav watch speaker test. Speed limit 50 kilometers per hour."
+        speak(vi, en, force = true)
+    }
+
+    private fun speak(textVi: String, textEn: String, force: Boolean = false) {
+        if ((!enabled && !force) || !ttsReady) return
+        val engine = tts ?: return
+
+        refreshAudioDevices()
+        val status = _audioStatus.value
+        val useSco = when (routeMode) {
+            "sco" -> status.hasCallSco
+            "a2dp" -> false
+            else -> !status.hasMediaA2dp && status.hasCallSco
+        }
+
+        scope.launch {
+            if (useSco) {
+                activateScoRouting()
+                engine.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                delay(280L)
+            } else {
+                releaseScoIfNeeded()
+                engine.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+            }
+
+            val spokenText = if (vietnameseSupported) textVi else textEn
+            val params = Bundle().apply {
+                putInt(
+                    TextToSpeech.Engine.KEY_PARAM_STREAM,
+                    if (useSco) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC
+                )
+            }
+            engine.speak(spokenText, TextToSpeech.QUEUE_FLUSH, params, UUID.randomUUID().toString())
+        }
+    }
+
+    private fun activateScoRouting() {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val scoDev = am.availableCommunicationDevices.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+            }
+            if (scoDev != null) {
+                am.mode = AudioManager.MODE_IN_COMMUNICATION
+                am.setCommunicationDevice(scoDev)
+                scoActive = true
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            @Suppress("DEPRECATION")
+            am.startBluetoothSco()
+            @Suppress("DEPRECATION")
+            am.isBluetoothScoOn = true
+            scoActive = true
+        }
+    }
+
+    private fun releaseScoIfNeeded() {
+        if (!scoActive) return
+        scoActive = false
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            am.clearCommunicationDevice()
+        } else {
+            @Suppress("DEPRECATION")
+            am.isBluetoothScoOn = false
+            @Suppress("DEPRECATION")
+            am.stopBluetoothSco()
+        }
+        am.mode = AudioManager.MODE_NORMAL
+    }
+
+    fun release() {
+        releaseScoIfNeeded()
+        audioManager?.unregisterAudioDeviceCallback(deviceCallback)
+        tts?.stop()
+        tts?.shutdown()
+        tts = null
+        ttsReady = false
+    }
+}

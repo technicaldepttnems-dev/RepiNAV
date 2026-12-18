@@ -34,16 +34,23 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.BluetoothSearching
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Navigation
+import androidx.compose.material.icons.rounded.PinDrop
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -61,12 +68,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -78,9 +88,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ble.BleConnectionState
 import com.example.ble.RepiBandProtocol
 import com.example.navigation.DistanceFormatter
+import com.example.navigation.LatLngPoint
 import com.example.ui.RepiNavViewModel
 import com.example.ui.components.BandOledPreview
+import com.example.ui.components.InteractiveRouteMap
 import com.example.ui.components.ManeuverGlyph
+import com.example.ui.components.MapLocationPickerDialog
+import com.example.ui.components.MapPickTarget
 import kotlin.math.roundToInt
 
 @Composable
@@ -104,8 +118,30 @@ fun CockpitScreen(
     val isSearching by viewModel.isSearchingPlaces.collectAsStateWithLifecycle()
     val searchError by viewModel.searchError.collectAsStateWithLifecycle()
     val selectedOrigin by viewModel.selectedOrigin.collectAsStateWithLifecycle()
+    val selectedDestination by viewModel.selectedDestination.collectAsStateWithLifecycle()
+    val watchAudioStatus by viewModel.watchAudioStatus.collectAsStateWithLifecycle()
 
-    var showCustomOriginField by remember { mutableStateOf(false) }
+    var activeMapPickerTarget by remember { mutableStateOf<MapPickTarget?>(null) }
+    var mapCenter by remember { mutableStateOf(LatLngPoint(10.7769, 106.7009)) }
+    var mapZoom by remember { mutableIntStateOf(14) }
+    var hasInitializedMapCenter by remember { mutableStateOf(false) }
+
+    LaunchedEffect(navState.currentLocation) {
+        val gps = navState.currentLocation ?: return@LaunchedEffect
+        if (!hasInitializedMapCenter || navState.isNavigating) {
+            mapCenter = gps
+            hasInitializedMapCenter = true
+        }
+    }
+
+    LaunchedEffect(selectedOrigin, selectedDestination, navState.activeRoute) {
+        val focusPt = selectedDestination?.location
+            ?: selectedOrigin?.location
+            ?: navState.activeRoute?.geometry?.firstOrNull()
+        if (focusPt != null && !navState.isNavigating) {
+            mapCenter = focusPt
+        }
+    }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -229,7 +265,148 @@ fun CockpitScreen(
                 )
             }
 
-            // 3. Route Planner & Destination Search Card
+            // 2b. Live Road Speed Limit & Enforcement Camera Radar (OSM Overpass)
+            item {
+                val limit = navState.roadSpeedLimitKmh
+                val nearestCam = navState.nearestCamera
+                val camDist = navState.nearestCameraDistanceMeters
+                val borderColor = when {
+                    navState.isOverSpeedLimit -> MaterialTheme.colorScheme.error
+                    camDist != null && camDist <= 400 -> MaterialTheme.colorScheme.tertiary
+                    else -> MaterialTheme.colorScheme.outlineVariant
+                }
+
+                Card(
+                    shape = MaterialTheme.shapes.medium,
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (navState.isOverSpeedLimit) {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        }
+                    ),
+                    border = BorderStroke(1.dp, borderColor)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        // Road speed sign badge
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                3.dp,
+                                if (navState.isOverSpeedLimit) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                }
+                            ),
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = limit?.toString() ?: "--",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (navState.isOverSpeedLimit) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                            }
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Speed,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = if (navState.isOverSpeedLimit) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
+                                )
+                                Text(
+                                    text = if (limit != null) {
+                                        "${navState.currentSpeedKmh} / $limit km/h" +
+                                            if (navState.isOverSpeedLimit) " • OVER LIMIT" else ""
+                                    } else {
+                                        "${navState.currentSpeedKmh} km/h • Limit unmapped"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (navState.isOverSpeedLimit) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.CameraAlt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                    tint = if (camDist != null && camDist <= 500) {
+                                        MaterialTheme.colorScheme.tertiary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                                Text(
+                                    text = when {
+                                        nearestCam != null && camDist != null -> {
+                                            val dStr = DistanceFormatter.format(camDist, prefs.useMetricUnits)
+                                            "${nearestCam.typeLabel} $dStr (${navState.nearbyCameras.size} within 2km)"
+                                        }
+                                        navState.isFetchingHazards -> "Checking OSM speed & camera radar…"
+                                        else -> "0 enforcement cameras within 2km (OSM)"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { viewModel.refreshNearbyHazards() },
+                            modifier = Modifier.testTag("refresh_hazards_button")
+                        ) {
+                            if (navState.isFetchingHazards) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Rounded.Refresh,
+                                    contentDescription = "Refresh road speed limit and cameras"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Google Maps-Style Route Planner & Interactive Map Card
             item {
                 Card(
                     shape = MaterialTheme.shapes.large,
@@ -249,63 +426,114 @@ fun CockpitScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Turn-by-Turn Route",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (!viewModel.navigationEngine.hasLocationPermission()) {
-                                    TextButton(
-                                        onClick = {
-                                            locationPermissionLauncher.launch(
-                                                arrayOf(
-                                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                                    Manifest.permission.ACCESS_COARSE_LOCATION
-                                                )
-                                            )
-                                        },
-                                        modifier = Modifier.testTag("grant_gps_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.GpsFixed,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Enable GPS")
-                                    }
-                                }
-                                TextButton(
-                                    onClick = { showCustomOriginField = !showCustomOriginField },
-                                    modifier = Modifier.testTag("toggle_origin_button")
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Route & Map Picker",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.MyLocation,
+                                        imageVector = Icons.Rounded.VolumeUp,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = if (prefs.voiceAlertsEnabled && watchAudioStatus.isBluetoothAudioConnected) {
+                                            MaterialTheme.colorScheme.secondary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                    Text(
+                                        text = if (!prefs.voiceAlertsEnabled) {
+                                            "Voice alerts off"
+                                        } else if (watchAudioStatus.isBluetoothAudioConnected) {
+                                            "Voice: ${watchAudioStatus.deviceName ?: "Watch Speaker"}"
+                                        } else {
+                                            "Voice: Phone Speaker (pair watch Audio for speaker)"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            if (!viewModel.navigationEngine.hasLocationPermission()) {
+                                TextButton(
+                                    onClick = {
+                                        locationPermissionLauncher.launch(
+                                            arrayOf(
+                                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                                Manifest.permission.ACCESS_COARSE_LOCATION
+                                            )
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("grant_gps_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GpsFixed,
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text(if (showCustomOriginField) "Use GPS" else "Set Start")
+                                    Text("Enable GPS")
                                 }
                             }
                         }
 
-                        AnimatedVisibility(visible = showCustomOriginField) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // Always-visible Google Maps-style Start + Destination fields with Swap button
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 OutlinedTextField(
                                     value = originQuery,
                                     onValueChange = { viewModel.updateOriginQuery(it) },
-                                    label = { Text("Start address (optional)") },
-                                    placeholder = { Text("e.g., Ben Thanh Market") },
+                                    label = {
+                                        Text(
+                                            if (selectedOrigin == null && originQuery.isEmpty()) {
+                                                "Start: Your GPS Location"
+                                            } else {
+                                                "Start Location"
+                                            }
+                                        )
+                                    },
+                                    placeholder = { Text("Search start or tap pin icon") },
                                     singleLine = true,
                                     leadingIcon = {
-                                        Icon(Icons.Rounded.MyLocation, contentDescription = null)
+                                        Icon(
+                                            Icons.Rounded.MyLocation,
+                                            contentDescription = null,
+                                            tint = Color(0xFF00C853)
+                                        )
                                     },
                                     trailingIcon = {
-                                        if (originQuery.isNotEmpty()) {
-                                            IconButton(onClick = { viewModel.clearCustomOrigin() }) {
-                                                Icon(Icons.Rounded.Clear, contentDescription = "Clear origin")
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (originQuery.isNotEmpty() || selectedOrigin != null) {
+                                                IconButton(
+                                                    onClick = { viewModel.clearCustomOrigin() },
+                                                    modifier = Modifier.testTag("clear_origin_button")
+                                                ) {
+                                                    Icon(Icons.Rounded.Clear, contentDescription = "Use GPS as start")
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = { activeMapPickerTarget = MapPickTarget.ORIGIN },
+                                                modifier = Modifier.testTag("pick_origin_map_icon")
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.PinDrop,
+                                                    contentDescription = "Choose start on map",
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
                                             }
                                         }
                                     },
@@ -333,66 +561,159 @@ fun CockpitScreen(
                                         )
                                     }
                                 }
+
+                                OutlinedTextField(
+                                    value = destQuery,
+                                    onValueChange = { viewModel.updateDestinationQuery(it) },
+                                    label = { Text("Destination") },
+                                    placeholder = { Text("Search or choose on map") },
+                                    singleLine = true,
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.LocationOn,
+                                            contentDescription = null,
+                                            tint = Color(0xFFE53935)
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (isSearching) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(20.dp),
+                                                    strokeWidth = 2.dp
+                                                )
+                                            } else if (destQuery.isNotEmpty()) {
+                                                IconButton(
+                                                    onClick = { viewModel.updateDestinationQuery("") },
+                                                    modifier = Modifier.testTag("clear_dest_button")
+                                                ) {
+                                                    Icon(Icons.Rounded.Clear, contentDescription = "Clear destination")
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = { activeMapPickerTarget = MapPickTarget.DESTINATION },
+                                                modifier = Modifier.testTag("pick_dest_map_icon")
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.PinDrop,
+                                                    contentDescription = "Choose destination on map",
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+                                    },
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(
+                                        onSearch = {
+                                            focusManager.clearFocus()
+                                            viewModel.calculateRoute()
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("destination_input")
+                                )
+
+                                if (destResults.isNotEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        destResults.forEachIndexed { idx, place ->
+                                            Surface(
+                                                onClick = {
+                                                    viewModel.selectDestination(place)
+                                                    focusManager.clearFocus()
+                                                    viewModel.calculateRoute(fallbackToSearchFirst = false)
+                                                },
+                                                shape = MaterialTheme.shapes.small,
+                                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("dest_result_$idx")
+                                            ) {
+                                                Text(
+                                                    text = place.displayName,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    viewModel.swapOriginAndDestination()
+                                },
+                                modifier = Modifier.testTag("swap_origin_dest_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SwapVert,
+                                    contentDescription = "Swap start and destination",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
                             }
                         }
 
-                        OutlinedTextField(
-                            value = destQuery,
-                            onValueChange = { viewModel.updateDestinationQuery(it) },
-                            label = { Text("Destination") },
-                            placeholder = { Text("Search city, landmark, or street") },
-                            singleLine = true,
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Search, contentDescription = null)
+                        // Embedded Interactive OpenStreetMap preview + tap/expand to drop pin
+                        InteractiveRouteMap(
+                            center = mapCenter,
+                            zoom = mapZoom,
+                            onCenterChanged = { mapCenter = it },
+                            onZoomChanged = { mapZoom = it },
+                            currentGps = navState.currentLocation,
+                            originPoint = selectedOrigin?.location ?: navState.currentLocation,
+                            destinationPoint = selectedDestination?.location,
+                            activeRoute = navState.activeRoute,
+                            cameras = navState.nearbyCameras,
+                            onMapTapped = { tapped ->
+                                mapCenter = tapped
+                                activeMapPickerTarget = MapPickTarget.DESTINATION
                             },
-                            trailingIcon = {
-                                if (isSearching) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(20.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                } else if (destQuery.isNotEmpty()) {
-                                    IconButton(onClick = { viewModel.updateDestinationQuery("") }) {
-                                        Icon(Icons.Rounded.Clear, contentDescription = "Clear destination")
-                                    }
-                                }
-                            },
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(
-                                onSearch = {
-                                    focusManager.clearFocus()
-                                    viewModel.calculateRoute()
-                                }
-                            ),
+                            onExpandPicker = { activeMapPickerTarget = MapPickTarget.DESTINATION },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("destination_input")
+                                .height(220.dp)
+                                .testTag("embedded_route_map")
                         )
 
-                        if (destResults.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                destResults.forEachIndexed { idx, place ->
-                                    Surface(
-                                        onClick = {
-                                            viewModel.selectDestination(place)
-                                            focusManager.clearFocus()
-                                            viewModel.calculateRoute(fallbackToSearchFirst = false)
-                                        },
-                                        shape = MaterialTheme.shapes.small,
-                                        color = MaterialTheme.colorScheme.surfaceVariant,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("dest_result_$idx")
-                                    ) {
-                                        Text(
-                                            text = place.displayName,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-                                        )
-                                    }
-                                }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { activeMapPickerTarget = MapPickTarget.ORIGIN },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("pick_origin_map_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.MyLocation,
+                                    contentDescription = null,
+                                    tint = Color(0xFF00C853),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Pin Start", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = { activeMapPickerTarget = MapPickTarget.DESTINATION },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("pick_dest_map_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.PinDrop,
+                                    contentDescription = null,
+                                    tint = Color(0xFFE53935),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Pin Destination", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
 
@@ -491,14 +812,6 @@ fun CockpitScreen(
                                     Text("Maps")
                                 }
                             }
-                        }
-
-                        if (selectedOrigin == null && navState.currentLocation == null) {
-                            Text(
-                                text = "Tip: If GPS is unavailable indoors, tap \"Set Start\" to choose an origin city/street.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
                     }
                 }
@@ -764,6 +1077,43 @@ fun CockpitScreen(
                     }
                 }
             }
+        }
+
+        activeMapPickerTarget?.let { target ->
+            val initialCenter = when (target) {
+                MapPickTarget.ORIGIN ->
+                    selectedOrigin?.location ?: navState.currentLocation ?: mapCenter
+                MapPickTarget.DESTINATION ->
+                    selectedDestination?.location ?: selectedOrigin?.location ?: navState.currentLocation ?: mapCenter
+            }
+            MapLocationPickerDialog(
+                target = target,
+                initialCenter = initialCenter,
+                currentGps = navState.currentLocation,
+                cameras = navState.nearbyCameras,
+                searchQuery = if (target == MapPickTarget.ORIGIN) originQuery else destQuery,
+                searchResults = if (target == MapPickTarget.ORIGIN) originResults else destResults,
+                isSearching = isSearching,
+                onSearchQueryChange = { q ->
+                    if (target == MapPickTarget.ORIGIN) viewModel.updateOriginQuery(q)
+                    else viewModel.updateDestinationQuery(q)
+                },
+                onReverseGeocode = { pt -> viewModel.reverseGeocodePoint(pt) },
+                onConfirmLocation = { chosen ->
+                    if (target == MapPickTarget.ORIGIN) {
+                        viewModel.setOriginFromMap(chosen)
+                    } else {
+                        viewModel.setDestinationFromMap(chosen)
+                    }
+                    mapCenter = chosen.location
+                },
+                onUseGps = if (target == MapPickTarget.ORIGIN) {
+                    { viewModel.clearCustomOrigin() }
+                } else {
+                    null
+                },
+                onDismiss = { activeMapPickerTarget = null }
+            )
         }
     }
 }
