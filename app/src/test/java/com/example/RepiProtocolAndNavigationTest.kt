@@ -113,4 +113,35 @@ class RepiProtocolAndNavigationTest {
         assertEquals("Vào vòng xuyến", RepiBandProtocol.ManeuverType.ROUNDABOUT.shortLabel)
         assertEquals("Đã đến nơi", RepiBandProtocol.ManeuverType.ARRIVE.shortLabel)
     }
+
+    @Test
+    fun vietmapBridge_parsesVietnameseAlertsAndFiltersPackages() {
+        assertTrue(com.example.service.VietmapBridge.isVietmapPackage("vn.vietmap.vietmaplive"))
+        assertTrue(com.example.service.VietmapBridge.isVietmapPackage("com.wynauto.wyn"))
+        assertTrue(!com.example.service.VietmapBridge.isVietmapPackage("com.google.android.apps.maps"))
+        assertTrue(!com.example.service.VietmapBridge.isVietmapPackage("com.aistudio.applet.tozpuj"))
+
+        val cam = com.example.service.VietmapBridge.parseAlert(
+            "Phía trước 250m có camera phạt nguội",
+            "Tốc độ tối đa 60 km/h"
+        )
+        assertTrue(cam.isCameraWarning)
+        assertEquals(250, cam.distanceMeters)
+        assertEquals(60, cam.speedLimitKmh)
+
+        val turn = com.example.service.VietmapBridge.parseAlert(
+            "Rẽ trái sau 120m",
+            "Vào đường Lê Lợi"
+        )
+        assertEquals(RepiBandProtocol.ManeuverType.TURN_LEFT, turn.maneuver)
+        assertEquals(120, turn.distanceMeters)
+
+        val speed = com.example.service.VietmapBridge.parseAlert(
+            "Quá tốc độ 65/50",
+            "Đường Võ Văn Kiệt"
+        )
+        assertTrue(speed.isSpeedWarning)
+        assertEquals(65, speed.currentSpeedKmh)
+        assertEquals(50, speed.speedLimitKmh)
+    }
 }

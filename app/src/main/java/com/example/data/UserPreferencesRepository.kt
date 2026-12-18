@@ -26,7 +26,9 @@ data class RepiUserPreferences(
     val watchAudioRouteMode: String = "auto", // "auto", "a2dp", "sco"
     val mapTileStyle: String = "standard", // "standard", "satellite"
     val speedZoneReminderSeconds: Int = 15, // 0 = announce once per zone
-    val overSpeedRepeatSeconds: Int = 5
+    val overSpeedRepeatSeconds: Int = 5,
+    val vietmapRelayEnabled: Boolean = true,
+    val vietmapRelayVoiceEnabled: Boolean = true
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -45,6 +47,8 @@ class UserPreferencesRepository(private val context: Context) {
         val MAP_TILE_STYLE = stringPreferencesKey("map_tile_style")
         val SPEED_ZONE_REMINDER_SECONDS = intPreferencesKey("speed_zone_reminder_seconds")
         val OVER_SPEED_REPEAT_SECONDS = intPreferencesKey("over_speed_repeat_seconds")
+        val VIETMAP_RELAY_ENABLED = booleanPreferencesKey("vietmap_relay_enabled")
+        val VIETMAP_RELAY_VOICE_ENABLED = booleanPreferencesKey("vietmap_relay_voice_enabled")
     }
 
     val preferencesFlow: Flow<RepiUserPreferences> = context.dataStore.data.map { prefs ->
@@ -61,7 +65,9 @@ class UserPreferencesRepository(private val context: Context) {
             watchAudioRouteMode = prefs[Keys.WATCH_AUDIO_ROUTE_MODE] ?: "auto",
             mapTileStyle = prefs[Keys.MAP_TILE_STYLE] ?: "standard",
             speedZoneReminderSeconds = prefs[Keys.SPEED_ZONE_REMINDER_SECONDS] ?: 15,
-            overSpeedRepeatSeconds = prefs[Keys.OVER_SPEED_REPEAT_SECONDS] ?: 5
+            overSpeedRepeatSeconds = prefs[Keys.OVER_SPEED_REPEAT_SECONDS] ?: 5,
+            vietmapRelayEnabled = prefs[Keys.VIETMAP_RELAY_ENABLED] ?: true,
+            vietmapRelayVoiceEnabled = prefs[Keys.VIETMAP_RELAY_VOICE_ENABLED] ?: true
         )
     }
 
@@ -121,5 +127,13 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setOverSpeedRepeatSeconds(seconds: Int) {
         context.dataStore.edit { it[Keys.OVER_SPEED_REPEAT_SECONDS] = seconds.coerceIn(3, 60) }
+    }
+
+    suspend fun setVietmapRelayEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.VIETMAP_RELAY_ENABLED] = enabled }
+    }
+
+    suspend fun setVietmapRelayVoiceEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.VIETMAP_RELAY_VOICE_ENABLED] = enabled }
     }
 }

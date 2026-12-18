@@ -37,12 +37,19 @@
         android:name="android.hardware.bluetooth_le"
         android:required="false" />
 
-    <!-- Targeted query for Google Maps handoff intent -->
+    <!-- Targeted queries for Google Maps & Vietmap Live handoff intents -->
     <queries>
         <package android:name="com.google.android.apps.maps" />
+        <package android:name="vn.vietmap.vietmaplive" />
+        <package android:name="vn.vietmap.live" />
+        <package android:name="com.wynauto.wyn" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="google.navigation" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="geo" />
         </intent>
     </queries>
 
@@ -71,6 +78,16 @@
             android:name=".service.RepiNavigationService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice|location" />
+
+        <service
+            android:name=".service.VietmapNotificationListener"
+            android:exported="true"
+            android:label="RepiNav Vietmap Live Relay"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
     </application>
 
 </manifest>

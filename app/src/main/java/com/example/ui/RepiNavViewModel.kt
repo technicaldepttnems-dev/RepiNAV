@@ -25,7 +25,10 @@ import com.example.navigation.PlaceSearchResult
 import com.example.navigation.RoadHazardRepository
 import com.example.navigation.RouteStep
 import com.example.navigation.RoutingRepository
+import com.example.service.ParsedVietmapAlert
 import com.example.service.RepiNavigationService
+import com.example.service.VietmapBridge
+import com.example.service.VietmapRelayState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,6 +63,7 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
         bleManager.vibrationPulseEvent
     val watchMirrorEnabled: StateFlow<Boolean> = bleManager.watchMirrorEnabled
     val watchAudioStatus: StateFlow<WatchAudioStatus> = voiceAlertManager.audioStatus
+    val vietmapRelayState: StateFlow<VietmapRelayState> = VietmapBridge.relayState
     val navState: StateFlow<NavigationUiState> = navigationEngine.uiState
 
     private val _destinationQuery = MutableStateFlow("")
@@ -107,6 +111,8 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
                     voiceEnabled = prefs.voiceAlertsEnabled,
                     audioRouteMode = prefs.watchAudioRouteMode
                 )
+                VietmapBridge.relayEnabled = prefs.vietmapRelayEnabled
+                VietmapBridge.voiceRelayEnabled = prefs.vietmapRelayVoiceEnabled
                 if (!autoReconnectAttempted &&
                     prefs.autoReconnect &&
                     !prefs.savedDeviceAddress.isNullOrBlank() &&
@@ -146,8 +152,93 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
+        VietmapBridge.attachHandler { parsed ->
+            handleRelayedVietmapAlert(parsed)
+        }
+
         if (navigationEngine.hasLocationPermission()) {
             navigationEngine.startLocationTracking()
+        }
+    }
+
+    private fun handleRelayedVietmapAlert(parsed: ParsedVietmapAlert) {
+        val prefs = preferences.value
+        val distText = if (parsed.distanceMeters > 0) {
+            DistanceFormatter.format(parsed.distanceMeters, prefs.useMetricUnits)
+        } else {
+            ""
+        }
+        when {
+            parsed.isCameraWarning -> {
+                bleManager.sendTrafficCameraAlert(
+                    cameraLabel = parsed.title.ifBlank { "Camera phạt nguội (Vietmap)" },
+                    formattedDistance = distText.ifBlank { "Phía trước" },
+                    cameraSpeedLimitKmh = parsed.speedLimitKmh
+                )
+                if (prefs.vietmapRelayVoiceEnabled) {
+                    voiceAlertManager.speakCameraWarning(
+                        distanceMeters = parsed.distanceMeters.coerceAtLeast(50),
+                        cameraSpeedLimitKmh = parsed.speedLimitKmh
+                    )
+                }
+            }
+            parsed.isSpeedWarning -> {
+                val limit = parsed.speedLimitKmh ?: navState.value.roadSpeedLimitKmh ?: 50
+                val cur = parsed.currentSpeedKmh ?: navState.value.currentSpeedKmh
+                if (cur > limit) {
+                    bleManager.sendSpeedLimitAlert(
+                        currentSpeedKmh = cur,
+                        speedLimitKmh = limit,
+                        roadName = parsed.body.ifBlank { "Vietmap Live" }
+                    )
+                    if (prefs.vietmapRelayVoiceEnabled) {
+                        voiceAlertManager.speakSpeedWarning(cur, limit)
+                    }
+                } else {
+                    val packet = RepiBandProtocol.NavigationPacket(
+                        maneuver = RepiBandProtocol.ManeuverType.OFF_ROUTE,
+                        distanceMeters = parsed.distanceMeters,
+                        alertStage = RepiBandProtocol.AlertStage.PREPARE_150M,
+                        etaMinutes = 0,
+                        speedKmh = cur,
+                        instructionText = parsed.title,
+                        streetName = parsed.body
+                    )
+                    bleManager.sendTurnAlert(
+                        packet = packet,
+                        formattedDistance = "${limit}km/h",
+                        vibrationIntensity = prefs.vibrationIntensity
+                    )
+                    if (prefs.vietmapRelayVoiceEnabled) {
+                        voiceAlertManager.speakSpeedLimitZone(limit, parsed.body)
+                    }
+                }
+            }
+            else -> {
+                val stage = when {
+                    parsed.maneuver == RepiBandProtocol.ManeuverType.ARRIVE -> RepiBandProtocol.AlertStage.ARRIVED
+                    parsed.distanceMeters in 1..40 -> RepiBandProtocol.AlertStage.IMMEDIATE_40M
+                    parsed.distanceMeters in 41..200 -> RepiBandProtocol.AlertStage.PREPARE_150M
+                    else -> RepiBandProtocol.AlertStage.ADVANCE_500M
+                }
+                val packet = RepiBandProtocol.NavigationPacket(
+                    maneuver = parsed.maneuver,
+                    distanceMeters = parsed.distanceMeters,
+                    alertStage = stage,
+                    etaMinutes = 0,
+                    speedKmh = navState.value.currentSpeedKmh,
+                    instructionText = parsed.title,
+                    streetName = parsed.body
+                )
+                bleManager.sendTurnAlert(
+                    packet = packet,
+                    formattedDistance = distText,
+                    vibrationIntensity = prefs.vibrationIntensity
+                )
+                if (prefs.vietmapRelayVoiceEnabled) {
+                    voiceAlertManager.speakTurnInstruction(parsed.title, distText)
+                }
+            }
         }
     }
 
@@ -514,6 +605,26 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { prefsRepo.setOverSpeedRepeatSeconds(seconds) }
     }
 
+    fun setVietmapRelayEnabled(enabled: Boolean) {
+        VietmapBridge.relayEnabled = enabled
+        viewModelScope.launch { prefsRepo.setVietmapRelayEnabled(enabled) }
+    }
+
+    fun setVietmapRelayVoiceEnabled(enabled: Boolean) {
+        VietmapBridge.voiceRelayEnabled = enabled
+        viewModelScope.launch { prefsRepo.setVietmapRelayVoiceEnabled(enabled) }
+    }
+
+    fun sendTestVietmapRelay(): Boolean {
+        return VietmapBridge.dispatchRelay(
+            context = getApplication(),
+            sourcePackage = "vn.vietmap.vietmaplive",
+            rawTitle = "Phía trước 250m có camera phạt nguội",
+            rawBody = "Tốc độ tối đa 60 km/h · Đường Võ Văn Kiệt",
+            isTest = true
+        )
+    }
+
     fun buildGoogleMapsIntent(): Intent? {
         val dest = _selectedDestination.value ?: return null
         val uri = Uri.parse("google.navigation:q=${dest.location.lat},${dest.location.lng}")
@@ -522,8 +633,27 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun buildVietmapLiveIntents(): List<Intent> {
+        val dest = _selectedDestination.value ?: return emptyList()
+        val label = Uri.encode(dest.shortName.ifBlank { "Điểm đến" })
+        val geoUri = Uri.parse(
+            "geo:${dest.location.lat},${dest.location.lng}?q=${dest.location.lat},${dest.location.lng}($label)"
+        )
+        return listOf(
+            Intent(Intent.ACTION_VIEW, geoUri).apply { setPackage("vn.vietmap.vietmaplive") },
+            Intent(Intent.ACTION_VIEW, geoUri).apply { setPackage("vn.vietmap.live") },
+            Intent(Intent.ACTION_VIEW, geoUri)
+        )
+    }
+
+    fun buildWynAppIntent(): Intent? {
+        return getApplication<Application>().packageManager
+            .getLaunchIntentForPackage("com.wynauto.wyn")
+    }
+
     override fun onCleared() {
         super.onCleared()
+        VietmapBridge.attachHandler(null)
         navigationEngine.stopLocationTracking()
         bleManager.stopScan()
         voiceAlertManager.release()

@@ -843,8 +843,13 @@ fun CockpitScreen(
                                     Text("Compute Route")
                                 }
                             }
+                        }
 
-                            if (navState.activeRoute != null) {
+                        if (selectedDestination != null || navState.activeRoute != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 OutlinedButton(
                                     onClick = {
                                         val intent = viewModel.buildGoogleMapsIntent()
@@ -854,19 +859,77 @@ fun CockpitScreen(
                                             } catch (_: ActivityNotFoundException) {
                                                 Toast.makeText(
                                                     context,
-                                                    "Google Maps app not installed",
+                                                    "Chưa cài ứng dụng Google Maps",
                                                     Toast.LENGTH_SHORT
                                                 ).show()
                                             }
                                         }
                                     },
                                     modifier = Modifier
+                                        .weight(1f)
                                         .height(48.dp)
                                         .testTag("open_maps_button")
                                 ) {
-                                    Icon(Icons.Rounded.Map, contentDescription = "Open in Maps", modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Maps")
+                                    Icon(Icons.Rounded.Map, contentDescription = "Mở bằng Google Maps", modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Google Maps", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        val intents = viewModel.buildVietmapLiveIntents()
+                                        val launched = intents.any { candidate ->
+                                            try {
+                                                context.startActivity(candidate)
+                                                true
+                                            } catch (_: ActivityNotFoundException) {
+                                                false
+                                            }
+                                        }
+                                        if (!launched) {
+                                            Toast.makeText(
+                                                context,
+                                                "Chưa cài ứng dụng Vietmap Live",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("open_vietmap_live_button")
+                                ) {
+                                    Icon(Icons.Rounded.Navigation, contentDescription = "Mở bằng Vietmap Live", modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Vietmap", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        val intent = viewModel.buildWynAppIntent()
+                                        if (intent != null) {
+                                            try {
+                                                context.startActivity(intent)
+                                            } catch (_: ActivityNotFoundException) {
+                                                Toast.makeText(
+                                                    context,
+                                                    "Không mở được ứng dụng WYN",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        } else {
+                                            Toast.makeText(
+                                                context,
+                                                "Chưa cài ứng dụng WYN",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("open_wyn_button")
+                                ) {
+                                    Text("WYN", maxLines = 1)
                                 }
                             }
                         }
