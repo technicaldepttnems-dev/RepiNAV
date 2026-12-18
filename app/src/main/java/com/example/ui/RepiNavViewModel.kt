@@ -46,6 +46,7 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
     val transmissionLogs: StateFlow<List<BleTransmissionLog>> = bleManager.transmissionLogs
     val vibrationPulseEvent: StateFlow<Pair<Long, RepiBandProtocol.VibrationPattern>?> =
         bleManager.vibrationPulseEvent
+    val watchMirrorEnabled: StateFlow<Boolean> = bleManager.watchMirrorEnabled
     val navState: StateFlow<NavigationUiState> = navigationEngine.uiState
 
     private val _destinationQuery = MutableStateFlow("")
@@ -324,6 +325,14 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
 
     fun onNotificationPermissionGranted() {
         bleManager.refreshConnectedChannels()
+    }
+
+    fun setWatchMirrorEnabled(enabled: Boolean) {
+        bleManager.setWatchMirrorEnabled(enabled)
+    }
+
+    fun sendWatchMirrorTestAlert(): Boolean {
+        return bleManager.sendWatchMirrorTestAlert()
     }
 
     fun setWearablesOnlyFilter(enabled: Boolean) {

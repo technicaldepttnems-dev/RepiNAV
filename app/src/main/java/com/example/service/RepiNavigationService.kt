@@ -70,9 +70,11 @@ class RepiNavigationService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "repinav_active_channel"
-        private const val ALERT_CHANNEL_ID = "repinav_turn_alerts"
+        private const val ALERT_CHANNEL_ID = "repinav_watch_mirror_v2"
         private const val NOTIFICATION_ID = 4091
-        private const val TURN_ALERT_NOTIFICATION_ID = 4092
+        private const val TURN_ALERT_BASE_ID = 5000
+        private var alertSeq = 0
+        private var lastAlertNotificationId: Int? = null
         const val ACTION_START = "com.example.action.START_NAV"
         const val ACTION_STOP = "com.example.action.STOP_NAV"
         const val EXTRA_INSTRUCTION = "extra_instruction"
@@ -99,6 +101,7 @@ class RepiNavigationService : Service() {
                     ).apply {
                         description = context.getString(R.string.alert_channel_desc)
                         enableVibration(true)
+                        enableLights(true)
                     }
                     manager.createNotificationChannel(alertChannel)
                 }
@@ -119,6 +122,14 @@ class RepiNavigationService : Service() {
             if (!hasNotificationPermission(context)) return false
             ensureChannel(context)
 
+            val nm = NotificationManagerCompat.from(context)
+            lastAlertNotificationId?.let { prevId ->
+                runCatching { nm.cancel(prevId) }
+            }
+            alertSeq = (alertSeq + 1) % 1000
+            val nextId = TURN_ALERT_BASE_ID + alertSeq
+            lastAlertNotificationId = nextId
+
             val openIntent = PendingIntent.getActivity(
                 context,
                 1,
@@ -132,15 +143,18 @@ class RepiNavigationService : Service() {
                 .setSmallIcon(android.R.drawable.ic_menu_directions)
                 .setContentTitle(title)
                 .setContentText(body)
-                .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setDefaults(NotificationCompat.DEFAULT_VIBRATE or NotificationCompat.DEFAULT_SOUND)
+                .setWhen(System.currentTimeMillis())
+                .setShowWhen(true)
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(false)
                 .setContentIntent(openIntent)
                 .build()
 
             return try {
-                NotificationManagerCompat.from(context).notify(TURN_ALERT_NOTIFICATION_ID, notification)
+                nm.notify(nextId, notification)
                 true
             } catch (_: SecurityException) {
                 false

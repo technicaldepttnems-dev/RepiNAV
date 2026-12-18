@@ -54,6 +54,9 @@ class RepiBandBleManager(private val context: Context) {
     private val _vibrationPulseEvent = MutableStateFlow<Pair<Long, RepiBandProtocol.VibrationPattern>?>(null)
     val vibrationPulseEvent: StateFlow<Pair<Long, RepiBandProtocol.VibrationPattern>?> = _vibrationPulseEvent.asStateFlow()
 
+    private val _watchMirrorEnabled = MutableStateFlow(true)
+    val watchMirrorEnabled: StateFlow<Boolean> = _watchMirrorEnabled.asStateFlow()
+
     private val logIdGen = AtomicLong(1L)
     private var scanTimeoutJob: Job? = null
     private var isScanningInternal = false
@@ -311,10 +314,35 @@ class RepiBandBleManager(private val context: Context) {
         publishConnectedState()
     }
 
+    fun setWatchMirrorEnabled(enabled: Boolean) {
+        _watchMirrorEnabled.value = enabled
+        refreshConnectedChannels()
+    }
+
+    fun sendWatchMirrorTestAlert(): Boolean {
+        val posted = RepiNavigationService.postTurnAlertNotification(
+            context = context,
+            title = "RepiNav • Turn Right 40m",
+            body = "Nguyen Hue St — Test alert for H Band / REPI Band"
+        )
+        appendLog(
+            channelName = "Watch Mirror (H Band)",
+            uuid = "NOTIFY",
+            payload = "TEST_MIRROR".toByteArray(Charsets.UTF_8),
+            summary = if (posted) {
+                "Test notification posted — H Band will forward to REPI Band if RepiNav is enabled in H Band"
+            } else {
+                "Notification permission denied — tap Allow Notifications first"
+            },
+            status = if (posted) DeliveryStatus.SENT else DeliveryStatus.FAILED
+        )
+        return posted
+    }
+
     /**
      * Sends a structured turn-by-turn navigation instruction to the paired Repi Band.
-     * Falls back across available GATT channels (RepiNav -> Alert Notification -> Nordic UART ->
-     * discovered vendor writable characteristic -> high-priority Watch Notification Mirror).
+     * Supports direct BLE GATT channels AND Watch Notification Mirroring (via H Band)
+     * so alerts reach commercial REPI Bands even when direct GATT is disconnected.
      */
     fun sendNavigationInstruction(
         packet: RepiBandProtocol.NavigationPacket,
@@ -325,8 +353,31 @@ class RepiBandBleManager(private val context: Context) {
         val uartFrame = RepiBandProtocol.encodeUartNavFrame(packet, formattedDistance)
 
         val isConnected = _connectionState.value is BleConnectionState.Connected && activeGatt != null
+        val street = packet.streetName.ifBlank { packet.instructionText }
+        val mirrorTitle = if (formattedDistance.isNotBlank()) {
+            "$formattedDistance • ${packet.maneuver.shortLabel}"
+        } else {
+            packet.maneuver.shortLabel
+        }
 
         if (!isConnected) {
+            if (_watchMirrorEnabled.value) {
+                val posted = RepiNavigationService.postTurnAlertNotification(
+                    context = context,
+                    title = mirrorTitle,
+                    body = street
+                )
+                if (posted) {
+                    appendLog(
+                        channelName = "Watch Mirror (H Band)",
+                        uuid = "NOTIFY",
+                        payload = newAlertFrame,
+                        summary = "$mirrorTitle • $street",
+                        status = DeliveryStatus.SENT
+                    )
+                    return
+                }
+            }
             appendLog(
                 channelName = "OLED Preview",
                 uuid = RepiBandProtocol.REPI_NAV_CHAR_UUID.toString(),
@@ -390,22 +441,21 @@ class RepiBandBleManager(private val context: Context) {
             }
         }
 
-        if (!dispatchedGatt) {
-            val street = packet.streetName.ifBlank { packet.instructionText }
+        if (_watchMirrorEnabled.value) {
             val posted = RepiNavigationService.postTurnAlertNotification(
                 context = context,
-                title = if (formattedDistance.isNotBlank()) "$formattedDistance • ${packet.maneuver.shortLabel}" else packet.maneuver.shortLabel,
+                title = mirrorTitle,
                 body = street
             )
-            if (posted) {
+            if (posted && !dispatchedGatt) {
                 appendLog(
-                    channelName = "Watch Notification Mirror",
-                    uuid = "ALERT",
+                    channelName = "Watch Mirror (H Band)",
+                    uuid = "NOTIFY",
                     payload = newAlertFrame,
-                    summary = "Pushed alert for watch mirroring: ${packet.maneuver.shortLabel} ($formattedDistance)",
+                    summary = "$mirrorTitle • $street",
                     status = DeliveryStatus.SENT
                 )
-            } else {
+            } else if (!posted && !dispatchedGatt) {
                 appendLog(
                     channelName = "GATT / Notification",
                     uuid = RepiBandProtocol.REPI_NAV_CHAR_UUID.toString(),
@@ -414,11 +464,19 @@ class RepiBandBleManager(private val context: Context) {
                     status = DeliveryStatus.FAILED
                 )
             }
+        } else if (!dispatchedGatt) {
+            appendLog(
+                channelName = "GATT Fallback",
+                uuid = RepiBandProtocol.REPI_NAV_CHAR_UUID.toString(),
+                payload = binaryFrame,
+                summary = "Band has no writable nav characteristic & Watch Mirror is off",
+                status = DeliveryStatus.FAILED
+            )
         }
     }
 
     /**
-     * Sends a turn-by-turn alert (navigation packet + synchronized wrist vibration signal + watch mirror).
+     * Sends a turn-by-turn alert (navigation packet + synchronized wrist vibration signal).
      */
     fun sendTurnAlert(
         packet: RepiBandProtocol.NavigationPacket,
@@ -427,34 +485,28 @@ class RepiBandBleManager(private val context: Context) {
     ) {
         sendNavigationInstruction(packet, formattedDistance)
 
-        val hasWritableGatt = repiNavChar != null || newAlertChar != null ||
-            nordicUartRxChar != null || customWritableChar != null
-        if (hasWritableGatt) {
-            val street = packet.streetName.ifBlank { packet.instructionText }
-            RepiNavigationService.postTurnAlertNotification(
-                context = context,
-                title = if (formattedDistance.isNotBlank()) "$formattedDistance • ${packet.maneuver.shortLabel}" else packet.maneuver.shortLabel,
-                body = street
-            )
-        }
-
         val pattern = when (packet.alertStage) {
             RepiBandProtocol.AlertStage.ARRIVED -> RepiBandProtocol.VibrationPattern.ARRIVAL_FANFARE
             RepiBandProtocol.AlertStage.IMMEDIATE_40M -> RepiBandProtocol.VibrationPattern.URGENT_ALERT
             else -> packet.maneuver.defaultPattern
         }
         if (vibrationIntensity > 0) {
-            sendVibrationSignal(pattern, vibrationIntensity)
+            sendVibrationSignal(
+                pattern = pattern,
+                intensity = vibrationIntensity,
+                allowMirrorNotification = false
+            )
         }
     }
 
     /**
      * Sends an explicit haptic vibration signal to the Repi Band via 0xFF02, SIG 0x2A06,
-     * selected vendor writable characteristic, or Watch Notification Alert fallback.
+     * selected vendor writable characteristic, or Watch Notification Mirror fallback.
      */
     fun sendVibrationSignal(
         pattern: RepiBandProtocol.VibrationPattern,
-        intensity: Int = 2
+        intensity: Int = 2,
+        allowMirrorNotification: Boolean = true
     ) {
         _vibrationPulseEvent.value = System.currentTimeMillis() to pattern
 
@@ -463,6 +515,23 @@ class RepiBandBleManager(private val context: Context) {
 
         val isConnected = _connectionState.value is BleConnectionState.Connected && activeGatt != null
         if (!isConnected) {
+            if (allowMirrorNotification && _watchMirrorEnabled.value) {
+                val posted = RepiNavigationService.postTurnAlertNotification(
+                    context = context,
+                    title = "RepiNav • ${pattern.displayName}",
+                    body = pattern.description
+                )
+                if (posted) {
+                    appendLog(
+                        channelName = "Watch Mirror (H Band)",
+                        uuid = "VIBRATE",
+                        payload = hapticPayload,
+                        summary = "${pattern.displayName} (pushed via Watch Notification)",
+                        status = DeliveryStatus.SENT
+                    )
+                    return
+                }
+            }
             appendLog(
                 channelName = "Haptic Preview",
                 uuid = RepiBandProtocol.REPI_HAPTIC_CHAR_UUID.toString(),
@@ -513,29 +582,40 @@ class RepiBandBleManager(private val context: Context) {
             }
         }
 
-        if (!dispatched) {
+        val hasDedicatedHaptic = repiHapticChar != null || immediateAlertChar != null
+        if (allowMirrorNotification && _watchMirrorEnabled.value && !hasDedicatedHaptic) {
             val posted = RepiNavigationService.postTurnAlertNotification(
                 context = context,
                 title = "RepiNav • ${pattern.displayName}",
                 body = pattern.description
             )
-            if (posted) {
-                appendLog(
-                    channelName = "Watch Notification Mirror",
-                    uuid = "VIBRATE",
-                    payload = hapticPayload,
-                    summary = "${pattern.displayName} (sent via Watch Notification Alert)",
-                    status = DeliveryStatus.SENT
-                )
-            } else {
-                appendLog(
-                    channelName = "Haptic Command",
-                    uuid = RepiBandProtocol.ALERT_LEVEL_CHAR_UUID.toString(),
-                    payload = hapticPayload,
-                    summary = "${pattern.displayName} (no writable haptic GATT char; allow Notifications to vibrate band)",
-                    status = DeliveryStatus.FAILED
-                )
+            if (!dispatched) {
+                if (posted) {
+                    appendLog(
+                        channelName = "Watch Mirror (H Band)",
+                        uuid = "VIBRATE",
+                        payload = hapticPayload,
+                        summary = "${pattern.displayName} (sent via Watch Notification Alert)",
+                        status = DeliveryStatus.SENT
+                    )
+                } else {
+                    appendLog(
+                        channelName = "Haptic Command",
+                        uuid = RepiBandProtocol.ALERT_LEVEL_CHAR_UUID.toString(),
+                        payload = hapticPayload,
+                        summary = "${pattern.displayName} (no writable haptic GATT char; allow Notifications to vibrate band)",
+                        status = DeliveryStatus.FAILED
+                    )
+                }
             }
+        } else if (!dispatched) {
+            appendLog(
+                channelName = "Haptic Command",
+                uuid = RepiBandProtocol.ALERT_LEVEL_CHAR_UUID.toString(),
+                payload = hapticPayload,
+                summary = "${pattern.displayName} (no writable haptic service on band)",
+                status = DeliveryStatus.FAILED
+            )
         }
     }
 

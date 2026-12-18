@@ -55,6 +55,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -93,6 +94,7 @@ fun DevicesScreen(
     val devices by viewModel.discoveredDevices.collectAsStateWithLifecycle()
     val logs by viewModel.transmissionLogs.collectAsStateWithLifecycle()
     val wearablesOnly by viewModel.wearablesOnlyFilter.collectAsStateWithLifecycle()
+    val watchMirrorEnabled by viewModel.watchMirrorEnabled.collectAsStateWithLifecycle()
 
     val blePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -295,6 +297,109 @@ fun DevicesScreen(
                                     ) {
                                         Text("Disconnect")
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 1b. Watch Notification Mirror (H Band / REPI Band Bridge)
+            item {
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = "Watch Mirror (H Band)",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Text(
+                                        text = if (hasNotifPermission) {
+                                            "Ready • Mirrors turn alerts via H Band"
+                                        } else {
+                                            "Notification permission needed"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (hasNotifPermission) {
+                                            MaterialTheme.colorScheme.secondary
+                                        } else {
+                                            MaterialTheme.colorScheme.error
+                                        }
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = watchMirrorEnabled,
+                                onCheckedChange = { viewModel.setWatchMirrorEnabled(it) },
+                                modifier = Modifier.testTag("watch_mirror_switch")
+                            )
+                        }
+
+                        Text(
+                            text = "REPI Band uses the H Band app for message push. Keep your band paired in H Band, enable RepiNav under H Band → Device → Message Push → Other Apps, and leave Watch Mirror ON (disconnect raw GATT above if H Band drops).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                Button(
+                                    onClick = {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("grant_notifications_button")
+                                ) {
+                                    Text("Allow Notifications")
+                                }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = {
+                                        viewModel.sendWatchMirrorTestAlert()
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("test_watch_mirror_button")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.NotificationsActive,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Test Watch Alert Push")
                                 }
                             }
                         }
