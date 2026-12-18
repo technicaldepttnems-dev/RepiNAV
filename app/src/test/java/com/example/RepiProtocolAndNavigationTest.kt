@@ -107,5 +107,10 @@ class RepiProtocolAndNavigationTest {
         assertEquals(50, com.example.navigation.RoadHazardRepository.parseMaxSpeedKmh("VN:urban"))
         assertEquals("←", RepiBandProtocol.ManeuverType.TURN_LEFT.watchSymbol)
         assertEquals("→", RepiBandProtocol.ManeuverType.TURN_RIGHT.watchSymbol)
+        assertEquals("Rẽ trái", RepiBandProtocol.ManeuverType.TURN_LEFT.shortLabel)
+        assertEquals("Rẽ phải", RepiBandProtocol.ManeuverType.TURN_RIGHT.shortLabel)
+        assertEquals("Quay đầu", RepiBandProtocol.ManeuverType.U_TURN.shortLabel)
+        assertEquals("Vào vòng xuyến", RepiBandProtocol.ManeuverType.ROUNDABOUT.shortLabel)
+        assertEquals("Đã đến nơi", RepiBandProtocol.ManeuverType.ARRIVE.shortLabel)
     }
 }

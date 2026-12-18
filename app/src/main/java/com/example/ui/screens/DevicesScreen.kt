@@ -862,11 +862,11 @@ fun DevicesScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             val maneuverTests = listOf(
-                                Triple(RepiBandProtocol.ManeuverType.TURN_LEFT, 120, "Le Loi Blvd"),
-                                Triple(RepiBandProtocol.ManeuverType.TURN_RIGHT, 40, "Nguyen Hue St"),
-                                Triple(RepiBandProtocol.ManeuverType.ROUNDABOUT, 180, "Exit 2 · Pasteur"),
-                                Triple(RepiBandProtocol.ManeuverType.U_TURN, 35, "Vo Van Kiet"),
-                                Triple(RepiBandProtocol.ManeuverType.ARRIVE, 0, "Destination")
+                                Triple(RepiBandProtocol.ManeuverType.TURN_LEFT, 120, "Đường Lê Lợi"),
+                                Triple(RepiBandProtocol.ManeuverType.TURN_RIGHT, 40, "Đường Nguyễn Huệ"),
+                                Triple(RepiBandProtocol.ManeuverType.ROUNDABOUT, 180, "Lối ra 2 · Pasteur"),
+                                Triple(RepiBandProtocol.ManeuverType.U_TURN, 35, "Võ Văn Kiệt"),
+                                Triple(RepiBandProtocol.ManeuverType.ARRIVE, 0, "Điểm đến")
                             )
                             maneuverTests.forEach { (maneuver, dist, street) ->
                                 FilledTonalButton(
@@ -901,7 +901,7 @@ fun DevicesScreen(
                             ) {
                                 Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("⚠ Speed Limit 65/50")
+                                Text("⚠ Quá tốc độ 65/50")
                             }
                             FilledTonalButton(
                                 onClick = { viewModel.sendTestCameraAlert() },
@@ -911,7 +911,7 @@ fun DevicesScreen(
                             ) {
                                 Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("◉ Speed Camera 250m")
+                                Text("◉ Camera phạt nguội 250m")
                             }
                         }
 

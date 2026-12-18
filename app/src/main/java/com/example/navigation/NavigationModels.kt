@@ -1,6 +1,7 @@
 package com.example.navigation
 
 import com.example.ble.RepiBandProtocol
+import com.example.data.CustomHazardPin
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -53,8 +54,8 @@ data class NavigationUiState(
     val activeRoute: ActiveRoute? = null,
     val currentStepIndex: Int = 0,
     val currentManeuver: RepiBandProtocol.ManeuverType = RepiBandProtocol.ManeuverType.STRAIGHT,
-    val currentInstruction: String = "Ready for turn-by-turn navigation",
-    val currentStreet: String = "Pair Repi Band and choose destination",
+    val currentInstruction: String = "Sẵn sàng dẫn đường từng chặng",
+    val currentStreet: String = "Kết nối Repi Band và chọn điểm đến",
     val distanceToNextTurnMeters: Int = 0,
     val remainingDistanceMeters: Int = 0,
     val etaMinutes: Int = 0,
@@ -65,6 +66,7 @@ data class NavigationUiState(
     val nearbyCameras: List<TrafficCameraHazard> = emptyList(),
     val routeCameras: List<TrafficCameraHazard> = emptyList(),
     val routeSpeedSigns: List<RouteSpeedSign> = emptyList(),
+    val customHazards: List<CustomHazardPin> = emptyList(),
     val nearestCamera: TrafficCameraHazard? = null,
     val nearestCameraDistanceMeters: Int? = null,
     val isFetchingHazards: Boolean = false,
@@ -74,11 +76,19 @@ data class NavigationUiState(
     val isSimulating: Boolean = false,
     val isLoadingRoute: Boolean = false,
     val currentLocation: LatLngPoint? = null,
-    val gpsStatusText: String = "Waiting for GPS",
+    val gpsStatusText: String = "Đang chờ tín hiệu GPS",
     val errorMessage: String? = null
 ) {
     val allCameras: List<TrafficCameraHazard>
-        get() = (routeCameras + nearbyCameras).distinctBy { it.id }
+        get() = (customHazards.mapNotNull { it.toTrafficCameraHazard() } + routeCameras + nearbyCameras)
+            .distinctBy { it.id }
+
+    val allSpeedSigns: List<RouteSpeedSign>
+        get() = (customHazards.mapNotNull { it.toRouteSpeedSign() } + routeSpeedSigns)
+            .distinctBy { it.id }
+
+    val customHazardIds: Set<Long>
+        get() = customHazards.mapTo(mutableSetOf()) { it.id }
 }
 
 object DistanceFormatter {

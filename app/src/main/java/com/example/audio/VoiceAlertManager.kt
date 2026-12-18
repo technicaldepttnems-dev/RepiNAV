@@ -68,8 +68,8 @@ class VoiceAlertManager(private val context: Context) {
                 val viLocale = Locale("vi", "VN")
                 val viCheck = engine.isLanguageAvailable(viLocale)
                 vietnameseSupported = viCheck >= TextToSpeech.LANG_AVAILABLE
-                engine.language = if (vietnameseSupported) viLocale else Locale.US
-                engine.setSpeechRate(1.02f)
+                engine.language = viLocale
+                engine.setSpeechRate(1.0f)
                 engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {}
                     override fun onDone(utteranceId: String?) {
@@ -133,50 +133,49 @@ class VoiceAlertManager(private val context: Context) {
         val cleanRoad = roadName?.takeIf {
             it.isNotBlank() &&
                 !it.equals("Current road", ignoreCase = true) &&
-                !it.equals("Speed zone", ignoreCase = true)
+                !it.equals("Speed zone", ignoreCase = true) &&
+                !it.equals("Đoạn đường hiện tại", ignoreCase = true) &&
+                !it.equals("Khu vực tốc độ", ignoreCase = true)
         }
         val vi = if (cleanRoad != null) {
             "Đoạn đường $cleanRoad giới hạn tốc độ tối đa $speedLimitKmh ki lô mét trên giờ"
         } else {
             "Giới hạn tốc độ tối đa $speedLimitKmh ki lô mét trên giờ"
         }
-        val en = if (cleanRoad != null) {
-            "$cleanRoad speed limit $speedLimitKmh kilometers per hour"
-        } else {
-            "Speed limit $speedLimitKmh kilometers per hour"
-        }
-        speak(vi, en, queueFlush = false)
+        speak(vi, queueFlush = false)
     }
 
     fun speakSpeedWarning(currentSpeedKmh: Int, speedLimitKmh: Int) {
-        val vi = "Chú ý quá tốc độ, đang chạy $currentSpeedKmh trên $speedLimitKmh ki lô mét trên giờ"
-        val en = "Speed warning, $currentSpeedKmh in a $speedLimitKmh kilometers per hour zone"
-        speak(vi, en)
+        val vi = "Chú ý quá tốc độ, bạn đang chạy $currentSpeedKmh trên $speedLimitKmh ki lô mét trên giờ"
+        speak(vi)
     }
 
     fun speakCameraWarning(distanceMeters: Int, cameraSpeedLimitKmh: Int?) {
-        val viLimit = cameraSpeedLimitKmh?.let { ", tốc độ tối đa $it" } ?: ""
-        val enLimit = cameraSpeedLimitKmh?.let { ", limit $it" } ?: ""
+        val viLimit = cameraSpeedLimitKmh?.let { ", tốc độ tối đa $it ki lô mét trên giờ" } ?: ""
         val vi = "Phía trước $distanceMeters mét có camera phạt nguội$viLimit"
-        val en = "Traffic camera in $distanceMeters meters$enLimit"
-        speak(vi, en)
+        speak(vi)
     }
 
-    fun speakTurnInstruction(instructionEn: String, distanceText: String) {
-        val vi = "$distanceText, $instructionEn"
-        val en = "In $distanceText, $instructionEn"
-        speak(vi, en)
+    fun speakTurnInstruction(instructionVi: String, distanceText: String) {
+        val trimmedDist = distanceText.trim()
+        val spokenDist = trimmedDist
+            .replace(" km", " ki lô mét")
+            .replace(Regex("(\\d+)m$"), "$1 mét")
+        val vi = if (trimmedDist.isBlank() || trimmedDist == "0m" || instructionVi.startsWith("Đã đến") || instructionVi.startsWith("Đến ")) {
+            instructionVi
+        } else {
+            "Còn $spokenDist, $instructionVi"
+        }
+        speak(vi)
     }
 
     fun speakWatchSpeakerTest() {
         val vi = "Kiểm tra loa đồng hồ RepiNav. Chú ý tốc độ tối đa 50 ki lô mét trên giờ."
-        val en = "RepiNav watch speaker test. Speed limit 50 kilometers per hour."
-        speak(vi, en, force = true)
+        speak(vi, force = true)
     }
 
     private fun speak(
         textVi: String,
-        textEn: String,
         force: Boolean = false,
         queueFlush: Boolean = true
     ) {
@@ -211,7 +210,6 @@ class VoiceAlertManager(private val context: Context) {
                 )
             }
 
-            val spokenText = if (vietnameseSupported) textVi else textEn
             val params = Bundle().apply {
                 putInt(
                     TextToSpeech.Engine.KEY_PARAM_STREAM,
@@ -219,7 +217,7 @@ class VoiceAlertManager(private val context: Context) {
                 )
             }
             val queueMode = if (queueFlush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            engine.speak(spokenText, queueMode, params, UUID.randomUUID().toString())
+            engine.speak(textVi, queueMode, params, UUID.randomUUID().toString())
         }
     }
 

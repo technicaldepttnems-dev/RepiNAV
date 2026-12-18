@@ -90,6 +90,7 @@ import com.example.ble.RepiBandProtocol
 import com.example.navigation.DistanceFormatter
 import com.example.navigation.LatLngPoint
 import com.example.ui.RepiNavViewModel
+import com.example.ui.components.AddCustomHazardDialog
 import com.example.ui.components.BandOledPreview
 import com.example.ui.components.FullRouteMapDialog
 import com.example.ui.components.InteractiveRouteMap
@@ -125,6 +126,7 @@ fun CockpitScreen(
 
     var activeMapPickerTarget by remember { mutableStateOf<MapPickTarget?>(null) }
     var showFullRouteMap by remember { mutableStateOf(false) }
+    var pendingHazardLocation by remember { mutableStateOf<LatLngPoint?>(null) }
     var pendingStartGpsAfterPermission by remember { mutableStateOf(false) }
     var mapCenter by remember { mutableStateOf(LatLngPoint(10.7769, 106.7009)) }
     var mapZoom by remember { mutableFloatStateOf(14f) }
@@ -369,9 +371,9 @@ fun CockpitScreen(
                                 Text(
                                     text = if (limit != null) {
                                         "${navState.currentSpeedKmh} / $limit km/h" +
-                                            if (navState.isOverSpeedLimit) " • OVER LIMIT" else ""
+                                            if (navState.isOverSpeedLimit) " • QUÁ TỐC ĐỘ" else ""
                                     } else {
-                                        "${navState.currentSpeedKmh} km/h • Limit unmapped"
+                                        "${navState.currentSpeedKmh} km/h • Chưa rõ giới hạn"
                                     },
                                     style = MaterialTheme.typography.titleSmall,
                                     color = if (navState.isOverSpeedLimit) {
@@ -399,7 +401,7 @@ fun CockpitScreen(
                                     }
                                 )
                                 val totalCams = navState.allCameras
-                                val signsCount = navState.routeSpeedSigns.size
+                                val signsCount = navState.allSpeedSigns.size
                                 Text(
                                     text = when {
                                         nearestCam != null && camDist != null -> {
@@ -409,7 +411,7 @@ fun CockpitScreen(
                                         }
                                         navState.isFetchingHazards -> "Đang tải biển tốc độ & camera trên tuyến…"
                                         signsCount > 0 -> "$signsCount biển tốc độ · ${totalCams.size} camera trên tuyến"
-                                        else -> "0 enforcement cameras mapped nearby (OSM)"
+                                        else -> "Chưa có camera phạt nguội quanh đây (OSM)"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -704,7 +706,13 @@ fun CockpitScreen(
                             destinationPoint = selectedDestination?.location,
                             activeRoute = navState.activeRoute,
                             cameras = navState.allCameras,
-                            speedSigns = navState.routeSpeedSigns,
+                            speedSigns = navState.allSpeedSigns,
+                            customHazardIds = navState.customHazardIds,
+                            onAddHazardAtLocation = { loc -> pendingHazardLocation = loc },
+                            onDeleteCustomHazard = { id ->
+                                viewModel.deleteCustomHazard(id)
+                                Toast.makeText(context, "Đã xóa điểm cảnh báo tự lưu", Toast.LENGTH_SHORT).show()
+                            },
                             isFollowingGps = navState.isNavigating && followGpsWhileNavigating,
                             onRecenterGps = {
                                 followGpsWhileNavigating = true
@@ -903,7 +911,7 @@ fun CockpitScreen(
                                         prefs.useMetricUnits
                                     )
                                     Text(
-                                        text = "$remText remaining · ${navState.etaMinutes} min ETA · ${navState.currentSpeedKmh} km/h",
+                                        text = "Còn $remText · ${navState.etaMinutes} phút · ${navState.currentSpeedKmh} km/h",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -915,7 +923,7 @@ fun CockpitScreen(
                                         color = MaterialTheme.colorScheme.tertiaryContainer
                                     ) {
                                         Text(
-                                            text = "SIMULATION",
+                                            text = "MÔ PHỎNG",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onTertiaryContainer,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -963,7 +971,7 @@ fun CockpitScreen(
                                     )
                                     navState.nextStepPreview?.let { thenStep ->
                                         Text(
-                                            text = "Then: ${thenStep.maneuver.shortLabel} (${thenStep.streetName})",
+                                            text = "Tiếp: ${thenStep.maneuver.shortLabel} (${thenStep.streetName})",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
@@ -1151,7 +1159,7 @@ fun CockpitScreen(
                 currentGps = navState.currentLocation,
                 activeRoute = navState.activeRoute,
                 cameras = navState.allCameras,
-                speedSigns = navState.routeSpeedSigns,
+                speedSigns = navState.allSpeedSigns,
                 searchQuery = if (target == MapPickTarget.ORIGIN) originQuery else destQuery,
                 searchResults = if (target == MapPickTarget.ORIGIN) originResults else destResults,
                 isSearching = isSearching,
@@ -1187,8 +1195,31 @@ fun CockpitScreen(
                 destinationPoint = selectedDestination?.location,
                 activeRoute = navState.activeRoute,
                 cameras = navState.allCameras,
-                speedSigns = navState.routeSpeedSigns,
+                speedSigns = navState.allSpeedSigns,
+                customHazardIds = navState.customHazardIds,
+                onAddHazardAtLocation = { loc -> pendingHazardLocation = loc },
+                onDeleteCustomHazard = { id ->
+                    viewModel.deleteCustomHazard(id)
+                    Toast.makeText(context, "Đã xóa điểm cảnh báo tự lưu", Toast.LENGTH_SHORT).show()
+                },
                 onDismiss = { showFullRouteMap = false }
+            )
+        }
+
+        pendingHazardLocation?.let { loc ->
+            AddCustomHazardDialog(
+                location = loc,
+                onReverseGeocode = { pt -> viewModel.reverseGeocodePoint(pt) },
+                onSave = { type, maxSpeedKmh, note ->
+                    viewModel.addCustomHazard(type, loc, maxSpeedKmh, note)
+                    pendingHazardLocation = null
+                    Toast.makeText(
+                        context,
+                        "Đã lưu ${type.labelVi}" + (maxSpeedKmh?.let { " ($it km/h)" } ?: ""),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onDismiss = { pendingHazardLocation = null }
             )
         }
     }

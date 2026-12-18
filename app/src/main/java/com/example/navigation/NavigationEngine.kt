@@ -9,6 +9,8 @@ import androidx.core.content.ContextCompat
 import com.example.audio.VoiceAlertManager
 import com.example.ble.RepiBandBleManager
 import com.example.ble.RepiBandProtocol
+import com.example.data.CustomHazardPin
+import com.example.data.CustomHazardType
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
@@ -71,6 +73,24 @@ class NavigationEngine(
         useMetricUnits = metric
         preTurnThresholdMeters = preTurnMeters
         vibrationIntensity = vibIntensity
+    }
+
+    fun updateCustomHazards(pins: List<CustomHazardPin>) {
+        _uiState.update { state ->
+            val updated = state.copy(customHazards = pins)
+            val refLoc = updated.currentLocation
+                ?: updated.activeRoute?.geometry?.firstOrNull()
+            if (refLoc != null) {
+                val nearest = updated.allCameras.minByOrNull { it.location.distanceMetersTo(refLoc) }
+                val nearestDist = nearest?.location?.distanceMetersTo(refLoc)?.roundToInt()
+                updated.copy(
+                    nearestCamera = nearest,
+                    nearestCameraDistanceMeters = nearestDist
+                )
+            } else {
+                updated
+            }
+        }
     }
 
     fun hasLocationPermission(): Boolean {
@@ -167,7 +187,7 @@ class NavigationEngine(
                     activeRoute = route,
                     currentStepIndex = 0,
                     currentManeuver = nextTarget?.maneuver ?: RepiBandProtocol.ManeuverType.STRAIGHT,
-                    currentInstruction = nextTarget?.instruction ?: "Route ready",
+                    currentInstruction = nextTarget?.instruction ?: "Tuyến đường đã sẵn sàng",
                     currentStreet = nextTarget?.streetName ?: destinationName,
                     distanceToNextTurnMeters = (firstStep?.distanceMeters ?: route.totalDistanceMeters).roundToInt(),
                     remainingDistanceMeters = route.totalDistanceMeters.roundToInt(),
@@ -409,14 +429,14 @@ class NavigationEngine(
             alertStage = RepiBandProtocol.AlertStage.ARRIVED,
             etaMinutes = 0,
             speedKmh = speedKmh,
-            instructionText = arriveStep?.instruction ?: "Arrived at ${route.destinationName}",
+            instructionText = arriveStep?.instruction ?: "Đã đến ${route.destinationName}",
             streetName = route.destinationName
         )
 
         _uiState.update {
             it.copy(
                 currentManeuver = RepiBandProtocol.ManeuverType.ARRIVE,
-                currentInstruction = "Arrived at ${route.destinationName}",
+                currentInstruction = "Đã đến ${route.destinationName}",
                 currentStreet = route.destinationName,
                 distanceToNextTurnMeters = 0,
                 remainingDistanceMeters = 0,
@@ -491,7 +511,11 @@ class NavigationEngine(
                 .onSuccess { pack ->
                     val refLoc = _uiState.value.currentLocation ?: routeGeometry.first()
                     _uiState.update { state ->
-                        val combined = (pack.cameras + state.nearbyCameras).distinctBy { it.id }
+                        val combined = (
+                            state.customHazards.mapNotNull { it.toTrafficCameraHazard() } +
+                                pack.cameras +
+                                state.nearbyCameras
+                            ).distinctBy { it.id }
                         val nearest = combined.minByOrNull { it.location.distanceMetersTo(refLoc) }
                         val nearestDist = nearest?.location?.distanceMetersTo(refLoc)?.roundToInt()
                         val initialLimit = state.roadSpeedLimitKmh ?: pack.speedSigns.firstOrNull()?.maxSpeedKmh
@@ -531,13 +555,25 @@ class NavigationEngine(
             roadHazardRepository.fetchNearbyHazards(location)
                 .onSuccess { snapshot ->
                     _uiState.update { state ->
-                        val combined = (state.routeCameras + snapshot.cameras).distinctBy { it.id }
+                        val combined = (
+                            state.customHazards.mapNotNull { it.toTrafficCameraHazard() } +
+                                state.routeCameras +
+                                snapshot.cameras
+                            ).distinctBy { it.id }
                         val nearest = combined.minByOrNull { it.location.distanceMetersTo(location) }
                         val nearestDist = nearest?.location?.distanceMetersTo(location)?.roundToInt()
-                        val over = snapshot.speedLimitKmh != null && state.currentSpeedKmh > snapshot.speedLimitKmh + 3
+                        val customSign = state.customHazards
+                            .filter { it.type == CustomHazardType.SPEED_LIMIT_SIGN && it.maxSpeedKmh != null }
+                            .filter { it.location.distanceMetersTo(location) <= 180.0 }
+                            .minByOrNull { it.location.distanceMetersTo(location) }
+                        val effectiveLimit = customSign?.maxSpeedKmh ?: snapshot.speedLimitKmh ?: state.roadSpeedLimitKmh
+                        val effectiveRoad = customSign?.note?.takeIf { it.isNotBlank() }
+                            ?: snapshot.speedLimitRoadName
+                            ?: state.speedLimitRoadName
+                        val over = effectiveLimit != null && state.currentSpeedKmh > effectiveLimit + 3
                         state.copy(
-                            roadSpeedLimitKmh = snapshot.speedLimitKmh ?: state.roadSpeedLimitKmh,
-                            speedLimitRoadName = snapshot.speedLimitRoadName ?: state.speedLimitRoadName,
+                            roadSpeedLimitKmh = effectiveLimit,
+                            speedLimitRoadName = effectiveRoad,
                             isOverSpeedLimit = over,
                             nearbyCameras = snapshot.cameras,
                             nearestCamera = nearest,
@@ -570,16 +606,24 @@ class NavigationEngine(
         val cameras = state.allCameras
         val nearest = cameras.minByOrNull { it.location.distanceMetersTo(point) }
         val nearestDist = nearest?.location?.distanceMetersTo(point)?.roundToInt()
-        val nearestSignLimit = state.routeSpeedSigns
+        val nearbyCustomSign = state.customHazards
+            .filter { it.type == CustomHazardType.SPEED_LIMIT_SIGN && it.maxSpeedKmh != null }
+            .filter { it.location.distanceMetersTo(point) <= 180.0 }
+            .minByOrNull { it.location.distanceMetersTo(point) }
+        val nearestOsmSignLimit = state.routeSpeedSigns
             .filter { it.location.distanceMetersTo(point) <= 150.0 }
             .minByOrNull { it.location.distanceMetersTo(point) }
             ?.maxSpeedKmh
-        val limit = state.roadSpeedLimitKmh ?: nearestSignLimit
+        val limit = nearbyCustomSign?.maxSpeedKmh ?: state.roadSpeedLimitKmh ?: nearestOsmSignLimit
+        val roadName = nearbyCustomSign?.note?.takeIf { it.isNotBlank() }
+            ?: state.speedLimitRoadName
+            ?: state.currentStreet
         val overSpeed = limit != null && speedKmh > limit + 3
 
         _uiState.update {
             it.copy(
                 roadSpeedLimitKmh = limit,
+                speedLimitRoadName = if (nearbyCustomSign != null) roadName else it.speedLimitRoadName,
                 nearestCamera = nearest,
                 nearestCameraDistanceMeters = nearestDist,
                 isOverSpeedLimit = overSpeed
@@ -588,7 +632,7 @@ class NavigationEngine(
 
         if (limit != null && limit != lastAnnouncedSpeedLimitKmh) {
             lastAnnouncedSpeedLimitKmh = limit
-            voiceAlertManager?.speakSpeedLimitZone(limit, state.speedLimitRoadName ?: state.currentStreet)
+            voiceAlertManager?.speakSpeedLimitZone(limit, roadName)
         }
 
         if (nearest != null && nearestDist != null && nearestDist <= 400 && alertedCameraIds.add(nearest.id)) {

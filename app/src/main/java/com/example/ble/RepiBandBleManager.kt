@@ -322,17 +322,17 @@ class RepiBandBleManager(private val context: Context) {
     fun sendWatchMirrorTestAlert(): Boolean {
         val posted = RepiNavigationService.postTurnAlertNotification(
             context = context,
-            title = "→ 40m • Turn right",
-            body = "Nguyen Hue St • RepiNav Watch Alert"
+            title = "→ 40m • Rẽ phải",
+            body = "Đường Nguyễn Huệ • Cảnh báo RepiNav"
         )
         appendLog(
             channelName = "Watch Mirror (H Band)",
             uuid = "NOTIFY",
             payload = "TEST_MIRROR".toByteArray(Charsets.UTF_8),
             summary = if (posted) {
-                "Test icon alert posted (→ 40m • Turn right)"
+                "Đã gửi thử cảnh báo biểu tượng (→ 40m • Rẽ phải)"
             } else {
-                "Notification permission denied — tap Allow Notifications first"
+                "Chưa có quyền Thông báo — hãy bấm Cho phép thông báo trước"
             },
             status = if (posted) DeliveryStatus.SENT else DeliveryStatus.FAILED
         )
@@ -344,8 +344,8 @@ class RepiBandBleManager(private val context: Context) {
         speedLimitKmh: Int,
         roadName: String
     ) {
-        val title = "⚠ ${currentSpeedKmh}/${speedLimitKmh} km/h • OVER SPEED"
-        val body = "Limit ${speedLimitKmh} km/h on ${roadName.ifBlank { "this road" }}"
+        val title = "⚠ ${currentSpeedKmh}/${speedLimitKmh} km/h • QUÁ TỐC ĐỘ"
+        val body = "Giới hạn ${speedLimitKmh} km/h trên ${roadName.ifBlank { "đoạn đường này" }}"
         val packet = RepiBandProtocol.NavigationPacket(
             maneuver = RepiBandProtocol.ManeuverType.OFF_ROUTE,
             distanceMeters = 0,
@@ -384,7 +384,7 @@ class RepiBandBleManager(private val context: Context) {
                 channelName = "Speed Alert Mirror",
                 uuid = "SPEED",
                 payload = newAlertFrame,
-                summary = if (posted) "$title • $body" else "Speed alert triggered (allow Notifications to push to watch)",
+                summary = if (posted) "$title • $body" else "Đã kích hoạt cảnh báo tốc độ (cấp quyền Thông báo để đẩy qua đồng hồ)",
                 status = if (posted) DeliveryStatus.SENT else DeliveryStatus.PREVIEW_ONLY
             )
         }
@@ -395,9 +395,9 @@ class RepiBandBleManager(private val context: Context) {
         formattedDistance: String,
         cameraSpeedLimitKmh: Int?
     ) {
-        val limitSuffix = cameraSpeedLimitKmh?.let { " • Max ${it} km/h" } ?: ""
+        val limitSuffix = cameraSpeedLimitKmh?.let { " • Tối đa ${it} km/h" } ?: ""
         val title = "◉ CAM $formattedDistance$limitSuffix"
-        val body = "$cameraLabel ahead — watch speed"
+        val body = "Phía trước có $cameraLabel — chú ý tốc độ"
         val packet = RepiBandProtocol.NavigationPacket(
             maneuver = RepiBandProtocol.ManeuverType.OFF_ROUTE,
             distanceMeters = 0,
@@ -436,7 +436,7 @@ class RepiBandBleManager(private val context: Context) {
                 channelName = "Camera Alert Mirror",
                 uuid = "CAMERA",
                 payload = newAlertFrame,
-                summary = if (posted) "$title • $body" else "Camera alert triggered (allow Notifications to push to watch)",
+                summary = if (posted) "$title • $body" else "Đã kích hoạt cảnh báo camera (cấp quyền Thông báo để đẩy qua đồng hồ)",
                 status = if (posted) DeliveryStatus.SENT else DeliveryStatus.PREVIEW_ONLY
             )
         }

@@ -144,9 +144,9 @@ class RoadHazardRepository {
 
                 if (isCamera) {
                     val camLabel = when {
-                        tags["enforcement"] == "traffic_signals" -> "Red-Light Camera"
-                        tags["highway"] == "speed_camera" || tags["enforcement"] == "maxspeed" -> "Speed Camera"
-                        else -> "Enforcement Camera"
+                        tags["enforcement"] == "traffic_signals" -> "Camera đèn đỏ"
+                        tags["highway"] == "speed_camera" || tags["enforcement"] == "maxspeed" -> "Camera phạt nguội"
+                        else -> "Camera giám sát"
                     }
                     val camLimit = parseMaxSpeedKmh(tags["maxspeed"])
                     cameras.add(
@@ -160,7 +160,7 @@ class RoadHazardRepository {
                 } else if (el.type == "way" && tags.containsKey("maxspeed")) {
                     val parsedLimit = parseMaxSpeedKmh(tags["maxspeed"])
                     if (parsedLimit != null) {
-                        val name = tags["name"] ?: tags["ref"] ?: "Current road"
+                        val name = tags["name"] ?: tags["ref"] ?: "Đoạn đường hiện tại"
                         speedSegments.add(
                             RoadSpeedSegment(
                                 roadName = name,
@@ -238,11 +238,11 @@ class RoadHazardRepository {
 
                 if (isCamera) {
                     val camLabel = when {
-                        tags["enforcement"] == "traffic_signals" -> "Red-Light Camera"
+                        tags["enforcement"] == "traffic_signals" -> "Camera đèn đỏ"
                         tags["highway"] == "speed_camera" ||
                             tags["enforcement"] == "maxspeed" ||
-                            tags["enforcement"] == "speed" -> "Speed Camera"
-                        else -> "Enforcement Camera"
+                            tags["enforcement"] == "speed" -> "Camera phạt nguội"
+                        else -> "Camera giám sát"
                     }
                     val camLimit = parseMaxSpeedKmh(tags["maxspeed"])
                     rawCameras.add(
@@ -258,7 +258,7 @@ class RoadHazardRepository {
                         ?: parseMaxSpeedKmh(tags["traffic_sign"])
                     if (limit != null) {
                         val isNodeSign = el.type == "node"
-                        val roadName = tags["name"] ?: tags["ref"] ?: "Speed zone"
+                        val roadName = tags["name"] ?: tags["ref"] ?: "Khu vực tốc độ"
                         val routeIdx = closestVertexIndex(point)
                         rawSigns.add(
                             routeIdx to RouteSpeedSign(

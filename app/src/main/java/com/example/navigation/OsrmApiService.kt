@@ -250,12 +250,12 @@ class RoutingRepository {
             exit: Int?
         ): String {
             return when (maneuver) {
-                RepiBandProtocol.ManeuverType.ARRIVE -> "Arrive at $street"
+                RepiBandProtocol.ManeuverType.ARRIVE -> "Đến $street"
                 RepiBandProtocol.ManeuverType.ROUNDABOUT -> {
-                    if (exit != null) "Take exit $exit onto $street" else "Enter roundabout onto $street"
+                    if (exit != null) "Đi lối ra số $exit vào $street" else "Vào vòng xuyến hướng $street"
                 }
-                RepiBandProtocol.ManeuverType.STRAIGHT -> "Continue on $street"
-                else -> "${maneuver.shortLabel} onto $street"
+                RepiBandProtocol.ManeuverType.STRAIGHT -> "Đi thẳng trên $street"
+                else -> "${maneuver.shortLabel} vào $street"
             }
         }
     }

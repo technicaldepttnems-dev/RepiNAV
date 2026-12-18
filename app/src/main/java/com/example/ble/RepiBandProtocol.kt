@@ -56,26 +56,26 @@ object RepiBandProtocol {
         val watchSymbol: String,
         val defaultPattern: VibrationPattern
     ) {
-        STRAIGHT(0x01, "Continue straight", "↑", VibrationPattern.SINGLE_PULSE),
-        SLIGHT_LEFT(0x02, "Bear left", "↖", VibrationPattern.DOUBLE_PULSE),
-        TURN_LEFT(0x03, "Turn left", "←", VibrationPattern.DOUBLE_PULSE),
-        SHARP_LEFT(0x04, "Sharp left", "⇐", VibrationPattern.LONG_BUZZ),
-        SLIGHT_RIGHT(0x05, "Bear right", "↗", VibrationPattern.TRIPLE_PULSE),
-        TURN_RIGHT(0x06, "Turn right", "→", VibrationPattern.TRIPLE_PULSE),
-        SHARP_RIGHT(0x07, "Sharp right", "⇒", VibrationPattern.LONG_BUZZ),
-        U_TURN(0x08, "Make a U-turn", "↩", VibrationPattern.URGENT_ALERT),
-        ROUNDABOUT(0x09, "Enter roundabout", "↻", VibrationPattern.DOUBLE_PULSE),
-        MERGE(0x0A, "Merge", "⇄", VibrationPattern.SINGLE_PULSE),
-        ARRIVE(0x0B, "Arrive at destination", "★", VibrationPattern.ARRIVAL_FANFARE),
-        OFF_ROUTE(0x0C, "Rerouting", "⚠", VibrationPattern.URGENT_ALERT)
+        STRAIGHT(0x01, "Đi thẳng", "↑", VibrationPattern.SINGLE_PULSE),
+        SLIGHT_LEFT(0x02, "Chếch trái", "↖", VibrationPattern.DOUBLE_PULSE),
+        TURN_LEFT(0x03, "Rẽ trái", "←", VibrationPattern.DOUBLE_PULSE),
+        SHARP_LEFT(0x04, "Rẽ ngoặt trái", "⇐", VibrationPattern.LONG_BUZZ),
+        SLIGHT_RIGHT(0x05, "Chếch phải", "↗", VibrationPattern.TRIPLE_PULSE),
+        TURN_RIGHT(0x06, "Rẽ phải", "→", VibrationPattern.TRIPLE_PULSE),
+        SHARP_RIGHT(0x07, "Rẽ ngoặt phải", "⇒", VibrationPattern.LONG_BUZZ),
+        U_TURN(0x08, "Quay đầu", "↩", VibrationPattern.URGENT_ALERT),
+        ROUNDABOUT(0x09, "Vào vòng xuyến", "↻", VibrationPattern.DOUBLE_PULSE),
+        MERGE(0x0A, "Nhập làn", "⇄", VibrationPattern.SINGLE_PULSE),
+        ARRIVE(0x0B, "Đã đến nơi", "★", VibrationPattern.ARRIVAL_FANFARE),
+        OFF_ROUTE(0x0C, "Đang tính lại đường", "⚠", VibrationPattern.URGENT_ALERT)
     }
 
     enum class AlertStage(val code: Byte, val label: String) {
-        CRUISE(0x00, "Cruise"),
-        ADVANCE_500M(0x01, "500m Pre-Warn"),
-        PREPARE_150M(0x02, "Prepare Turn"),
-        IMMEDIATE_40M(0x03, "Turn Now"),
-        ARRIVED(0x04, "Arrived")
+        CRUISE(0x00, "Đang đi"),
+        ADVANCE_500M(0x01, "Cảnh báo 500m"),
+        PREPARE_150M(0x02, "Chuẩn bị rẽ"),
+        IMMEDIATE_40M(0x03, "Rẽ ngay"),
+        ARRIVED(0x04, "Đã đến nơi")
     }
 
     enum class VibrationPattern(
@@ -87,12 +87,12 @@ object RepiBandProtocol {
         val displayName: String,
         val description: String
     ) {
-        SINGLE_PULSE(0x01, 1, 120, 0, 0x01, "Single Pulse", "1x short confirmation buzz"),
-        DOUBLE_PULSE(0x02, 2, 130, 90, 0x01, "Double Left", "2x crisp pulses for left turns"),
-        TRIPLE_PULSE(0x03, 3, 110, 80, 0x02, "Triple Right", "3x crisp pulses for right turns"),
-        LONG_BUZZ(0x04, 1, 450, 0, 0x02, "Long Warning", "Sustained 450ms alert for sharp/U-turns"),
-        ARRIVAL_FANFARE(0x05, 4, 150, 100, 0x02, "Arrival Pattern", "4-beat destination reached pulse"),
-        URGENT_ALERT(0x06, 3, 240, 80, 0x02, "Urgent Alert", "High-intensity immediate maneuver warning")
+        SINGLE_PULSE(0x01, 1, 120, 0, 0x01, "Rung 1 nhịp", "1 nhịp ngắn xác nhận"),
+        DOUBLE_PULSE(0x02, 2, 130, 90, 0x01, "Rung đôi (trái)", "2 nhịp gọn khi rẽ trái"),
+        TRIPLE_PULSE(0x03, 3, 110, 80, 0x02, "Rung ba (phải)", "3 nhịp gọn khi rẽ phải"),
+        LONG_BUZZ(0x04, 1, 450, 0, 0x02, "Rung dài cảnh báo", "Rung liên tục 450ms khi ngoặt gắt/quay đầu"),
+        ARRIVAL_FANFARE(0x05, 4, 150, 100, 0x02, "Rung đến nơi", "4 nhịp báo đã đến điểm đến"),
+        URGENT_ALERT(0x06, 3, 240, 80, 0x02, "Rung khẩn cấp", "Cảnh báo mạnh ngay lập tức")
     }
 
     data class NavigationPacket(

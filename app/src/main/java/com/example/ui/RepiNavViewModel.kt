@@ -12,6 +12,9 @@ import com.example.ble.BleDeviceUiModel
 import com.example.ble.BleTransmissionLog
 import com.example.ble.RepiBandBleManager
 import com.example.ble.RepiBandProtocol
+import com.example.data.CustomHazardPin
+import com.example.data.CustomHazardRepository
+import com.example.data.CustomHazardType
 import com.example.data.RepiUserPreferences
 import com.example.data.UserPreferencesRepository
 import com.example.navigation.DistanceFormatter
@@ -37,6 +40,7 @@ import kotlin.math.roundToInt
 class RepiNavViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefsRepo = UserPreferencesRepository(application)
+    private val customHazardRepo = CustomHazardRepository(application)
     val bleManager = RepiBandBleManager(application)
     val voiceAlertManager = VoiceAlertManager(application)
     private val routingRepo = RoutingRepository()
@@ -45,6 +49,9 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
 
     val preferences: StateFlow<RepiUserPreferences> = prefsRepo.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, RepiUserPreferences())
+
+    val customHazards: StateFlow<List<CustomHazardPin>> = customHazardRepo.pinsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val bleState: StateFlow<BleConnectionState> = bleManager.connectionState
     val discoveredDevices: StateFlow<List<BleDeviceUiModel>> = bleManager.discoveredDevices
@@ -127,6 +134,13 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
                 } else {
                     RepiNavigationService.stop(getApplication())
                 }
+            }
+        }
+
+        // Keep custom user-pinned cameras & speed signs synced to NavigationEngine
+        viewModelScope.launch {
+            customHazards.collectLatest { pins ->
+                navigationEngine.updateCustomHazards(pins)
             }
         }
 
@@ -325,7 +339,7 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
             alertStage = stage,
             etaMinutes = 6,
             speedKmh = 38,
-            instructionText = "${maneuver.shortLabel} onto $streetName",
+            instructionText = "${maneuver.shortLabel} vào $streetName",
             streetName = streetName
         )
         bleManager.sendTurnAlert(
@@ -394,7 +408,7 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
 
     fun sendTestSpeedAlert() {
         val limit = navState.value.roadSpeedLimitKmh ?: 50
-        val road = navState.value.speedLimitRoadName ?: navState.value.currentStreet.ifBlank { "Vo Van Kiet" }
+        val road = navState.value.speedLimitRoadName ?: navState.value.currentStreet.ifBlank { "Võ Văn Kiệt" }
         val overSpeed = limit + 15
         bleManager.sendSpeedLimitAlert(
             currentSpeedKmh = overSpeed,
@@ -409,7 +423,7 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
         val dist = navState.value.nearestCameraDistanceMeters ?: 250
         val camLimit = cam?.maxSpeedKmh ?: navState.value.roadSpeedLimitKmh ?: 50
         bleManager.sendTrafficCameraAlert(
-            cameraLabel = cam?.typeLabel ?: "Speed Camera",
+            cameraLabel = cam?.typeLabel ?: "Camera phạt nguội",
             formattedDistance = DistanceFormatter.format(dist, preferences.value.useMetricUnits),
             cameraSpeedLimitKmh = camLimit
         )
@@ -426,6 +440,34 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
 
     fun setWatchAudioRouteMode(mode: String) {
         viewModelScope.launch { prefsRepo.setWatchAudioRouteMode(mode) }
+    }
+
+    fun addCustomHazard(
+        type: CustomHazardType,
+        location: LatLngPoint,
+        maxSpeedKmh: Int?,
+        note: String
+    ) {
+        viewModelScope.launch {
+            customHazardRepo.addPin(
+                type = type,
+                location = location,
+                maxSpeedKmh = maxSpeedKmh,
+                note = note
+            )
+        }
+    }
+
+    fun deleteCustomHazard(id: Long) {
+        viewModelScope.launch {
+            customHazardRepo.deletePin(id)
+        }
+    }
+
+    fun clearAllCustomHazards() {
+        viewModelScope.launch {
+            customHazardRepo.clearAllPins()
+        }
     }
 
     fun setWearablesOnlyFilter(enabled: Boolean) {

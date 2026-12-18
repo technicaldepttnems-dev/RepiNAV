@@ -11,23 +11,35 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Traffic
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.CustomHazardType
 import com.example.ui.RepiNavViewModel
 
 @Composable
@@ -37,6 +49,7 @@ fun SettingsScreen(
 ) {
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val watchAudioStatus by viewModel.watchAudioStatus.collectAsStateWithLifecycle()
+    val customHazards by viewModel.customHazards.collectAsStateWithLifecycle()
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -258,6 +271,106 @@ fun SettingsScreen(
                                 onCheckedChange = { viewModel.setDarkCockpitTheme(it) },
                                 modifier = Modifier.testTag("dark_theme_switch")
                             )
+                        }
+                    }
+                }
+            }
+
+            // 2b. Saved Custom Cameras & Speed Signs Card
+            item {
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Điểm cảnh báo tự lưu (${customHazards.size})",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            if (customHazards.isNotEmpty()) {
+                                TextButton(
+                                    onClick = { viewModel.clearAllCustomHazards() },
+                                    modifier = Modifier.testTag("clear_all_custom_hazards_button")
+                                ) {
+                                    Text("Xóa hết", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+
+                        if (customHazards.isEmpty()) {
+                            Text(
+                                text = "Chưa có điểm nào. Mở bản đồ ở tab Cockpit, bấm nút ghim điểm ở góc phải rồi chạm vào vị trí để lưu camera phạt nguội hoặc biển tốc độ.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            customHazards.forEachIndexed { idx, pin ->
+                                if (idx > 0) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    val icon = when (pin.type) {
+                                        CustomHazardType.SPEED_CAMERA -> Icons.Rounded.CameraAlt
+                                        CustomHazardType.RED_LIGHT_CAMERA -> Icons.Rounded.Traffic
+                                        CustomHazardType.SPEED_LIMIT_SIGN -> Icons.Rounded.Speed
+                                    }
+                                    val tint = when (pin.type) {
+                                        CustomHazardType.SPEED_CAMERA -> Color(0xFFE65100)
+                                        CustomHazardType.RED_LIGHT_CAMERA -> Color(0xFFD32F2F)
+                                        CustomHazardType.SPEED_LIMIT_SIGN -> Color(0xFFD32F2F)
+                                    }
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = tint,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        val title = pin.type.labelVi +
+                                            (pin.maxSpeedKmh?.let { " • $it km/h" } ?: "")
+                                        Text(
+                                            text = title,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = pin.note.ifBlank {
+                                                String.format("%.5f, %.5f", pin.lat, pin.lng)
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.deleteCustomHazard(pin.id) },
+                                        modifier = Modifier.testTag("delete_saved_pin_${pin.id}")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Xóa điểm cảnh báo",
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

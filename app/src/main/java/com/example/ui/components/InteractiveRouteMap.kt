@@ -28,9 +28,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddLocationAlt
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.OpenInFull
@@ -115,7 +117,9 @@ enum class MapPickTarget {
 }
 
 private data class SelectedMapMarker(
+    val id: Long,
     val isCamera: Boolean,
+    val isCustom: Boolean,
     val title: String,
     val subtitle: String
 )
@@ -210,6 +214,9 @@ fun InteractiveRouteMap(
     activeRoute: ActiveRoute?,
     cameras: List<TrafficCameraHazard>,
     speedSigns: List<RouteSpeedSign> = emptyList(),
+    customHazardIds: Set<Long> = emptySet(),
+    onAddHazardAtLocation: ((LatLngPoint) -> Unit)? = null,
+    onDeleteCustomHazard: ((Long) -> Unit)? = null,
     onMapTapped: ((LatLngPoint) -> Unit)? = null,
     onExpandPicker: (() -> Unit)? = null,
     onFitRoute: (() -> Unit)? = null,
@@ -224,6 +231,7 @@ fun InteractiveRouteMap(
     var tileTick by remember { mutableIntStateOf(0) }
     val requestedKeys = remember { mutableSetOf<String>() }
     var selectedMarker by remember { mutableStateOf<SelectedMapMarker?>(null) }
+    var isAddHazardMode by remember { mutableStateOf(false) }
 
     // Always keep fresh state inside pointerInput without restarting gesture detector mid-drag
     val currentCenter by rememberUpdatedState(center)
@@ -231,6 +239,9 @@ fun InteractiveRouteMap(
     val latestOnCenterChanged by rememberUpdatedState(onCenterChanged)
     val latestOnZoomChanged by rememberUpdatedState(onZoomChanged)
     val latestOnMapTapped by rememberUpdatedState(onMapTapped)
+    val latestOnAddHazard by rememberUpdatedState(onAddHazardAtLocation)
+    val latestIsAddMode by rememberUpdatedState(isAddHazardMode)
+    val latestCustomIds by rememberUpdatedState(customHazardIds)
     val latestCameras by rememberUpdatedState(cameras)
     val latestSigns by rememberUpdatedState(speedSigns)
     val latestCanvasSize by rememberUpdatedState(canvasSize)
@@ -313,50 +324,69 @@ fun InteractiveRouteMap(
                                             val topLeftX = centerWorld.x - w / 2f
                                             val topLeftY = centerWorld.y - h / 2f
 
-                                            // Check if user tapped a Camera or Speed Sign marker
-                                            var hitMarker: SelectedMapMarker? = null
-                                            var bestDist = 44.dp.toPx()
-
-                                            for (cam in latestCameras) {
-                                                val p = latLngToWorldPx(cam.location.lat, cam.location.lng, z)
-                                                val sx = p.x - topLeftX
-                                                val sy = p.y - topLeftY
-                                                val d = hypot((downPos.x - sx).toDouble(), (downPos.y - sy).toDouble()).toFloat()
-                                                if (d < bestDist) {
-                                                    bestDist = d
-                                                    val camTitle = when {
-                                                        cam.typeLabel.contains("Red-Light", ignoreCase = true) -> "Camera đèn đỏ / phạt nguội"
-                                                        else -> "Camera phạt nguội / tốc độ"
-                                                    }
-                                                    val sub = cam.maxSpeedKmh?.let { "Giới hạn khu vực: $it km/h" }
-                                                        ?: "Theo dõi tốc độ & tín hiệu giao thông"
-                                                    hitMarker = SelectedMapMarker(true, camTitle, sub)
-                                                }
-                                            }
-
-                                            for (sign in latestSigns) {
-                                                val p = latLngToWorldPx(sign.location.lat, sign.location.lng, z)
-                                                val sx = p.x - topLeftX
-                                                val sy = p.y - topLeftY
-                                                val d = hypot((downPos.x - sx).toDouble(), (downPos.y - sy).toDouble()).toFloat()
-                                                if (d < bestDist) {
-                                                    bestDist = d
-                                                    hitMarker = SelectedMapMarker(
-                                                        isCamera = false,
-                                                        title = "Biển giới hạn ${sign.maxSpeedKmh} km/h",
-                                                        subtitle = sign.roadName
-                                                    )
-                                                }
-                                            }
-
-                                            if (hitMarker != null) {
-                                                selectedMarker = hitMarker
-                                            } else {
+                                            // If Add Hazard mode is active, tapping drops a new custom camera/speed sign pin
+                                            if (latestIsAddMode && latestOnAddHazard != null) {
+                                                val wx = topLeftX + downPos.x
+                                                val wy = topLeftY + downPos.y
+                                                isAddHazardMode = false
                                                 selectedMarker = null
-                                                latestOnMapTapped?.let { tapCb ->
-                                                    val wx = topLeftX + downPos.x
-                                                    val wy = topLeftY + downPos.y
-                                                    tapCb(worldPxToLatLng(wx.toDouble(), wy.toDouble(), z))
+                                                latestOnAddHazard?.invoke(
+                                                    worldPxToLatLng(wx.toDouble(), wy.toDouble(), z)
+                                                )
+                                            } else {
+                                                // Check if user tapped a Camera or Speed Sign marker
+                                                var hitMarker: SelectedMapMarker? = null
+                                                var bestDist = 44.dp.toPx()
+
+                                                for (cam in latestCameras) {
+                                                    val p = latLngToWorldPx(cam.location.lat, cam.location.lng, z)
+                                                    val sx = p.x - topLeftX
+                                                    val sy = p.y - topLeftY
+                                                    val d = hypot((downPos.x - sx).toDouble(), (downPos.y - sy).toDouble()).toFloat()
+                                                    if (d < bestDist) {
+                                                        bestDist = d
+                                                        val isCustom = latestCustomIds.contains(cam.id)
+                                                        val camTitle = when {
+                                                            cam.typeLabel.contains("đèn đỏ", ignoreCase = true) ||
+                                                                cam.typeLabel.contains("Red-Light", ignoreCase = true) ->
+                                                                if (isCustom) "Camera đèn đỏ (Tự lưu)" else "Camera đèn đỏ / phạt nguội"
+                                                            else ->
+                                                                if (isCustom) "Camera phạt nguội (Tự lưu)" else "Camera phạt nguội / tốc độ"
+                                                        }
+                                                        val sub = cam.maxSpeedKmh?.let { "Giới hạn khu vực: $it km/h" }
+                                                            ?: "Theo dõi tốc độ & tín hiệu giao thông"
+                                                        hitMarker = SelectedMapMarker(cam.id, true, isCustom, camTitle, sub)
+                                                    }
+                                                }
+
+                                                for (sign in latestSigns) {
+                                                    val p = latLngToWorldPx(sign.location.lat, sign.location.lng, z)
+                                                    val sx = p.x - topLeftX
+                                                    val sy = p.y - topLeftY
+                                                    val d = hypot((downPos.x - sx).toDouble(), (downPos.y - sy).toDouble()).toFloat()
+                                                    if (d < bestDist) {
+                                                        bestDist = d
+                                                        val isCustom = latestCustomIds.contains(sign.id)
+                                                        hitMarker = SelectedMapMarker(
+                                                            id = sign.id,
+                                                            isCamera = false,
+                                                            isCustom = isCustom,
+                                                            title = "Biển giới hạn ${sign.maxSpeedKmh} km/h" +
+                                                                if (isCustom) " (Tự lưu)" else "",
+                                                            subtitle = sign.roadName
+                                                        )
+                                                    }
+                                                }
+
+                                                if (hitMarker != null) {
+                                                    selectedMarker = hitMarker
+                                                } else {
+                                                    selectedMarker = null
+                                                    latestOnMapTapped?.let { tapCb ->
+                                                        val wx = topLeftX + downPos.x
+                                                        val wy = topLeftY + downPos.y
+                                                        tapCb(worldPxToLatLng(wx.toDouble(), wy.toDouble(), z))
+                                                    }
                                                 }
                                             }
                                         }
@@ -522,6 +552,14 @@ fun InteractiveRouteMap(
             speedSigns.forEach { sign ->
                 val scr = toScreen(sign.location)
                 if (scr.x in -40f..(w + 40f) && scr.y in -40f..(h + 40f)) {
+                    if (customHazardIds.contains(sign.id)) {
+                        drawCircle(
+                            color = Color(0xFF00E5FF),
+                            radius = signRadiusPx + 3.dp.toPx(),
+                            center = scr,
+                            style = Stroke(width = 2.dp.toPx())
+                        )
+                    }
                     drawCircle(color = Color(0x40000000), radius = signRadiusPx + 2f, center = Offset(scr.x, scr.y + 2f))
                     drawCircle(color = Color.White, radius = signRadiusPx, center = scr)
                     drawCircle(
@@ -546,8 +584,17 @@ fun InteractiveRouteMap(
             cameras.forEach { cam ->
                 val scr = toScreen(cam.location)
                 if (scr.x in -40f..(w + 40f) && scr.y in -40f..(h + 40f)) {
-                    val isRedLight = cam.typeLabel.contains("Red-Light", ignoreCase = true)
+                    val isRedLight = cam.typeLabel.contains("đèn đỏ", ignoreCase = true) ||
+                        cam.typeLabel.contains("Red-Light", ignoreCase = true)
                     val badgeColor = if (isRedLight) Color(0xFFD32F2F) else Color(0xFFE65100)
+                    if (customHazardIds.contains(cam.id)) {
+                        drawCircle(
+                            color = Color(0xFF00E5FF),
+                            radius = camRadiusPx + 3.dp.toPx(),
+                            center = scr,
+                            style = Stroke(width = 2.dp.toPx())
+                        )
+                    }
                     drawCircle(color = Color(0x44000000), radius = camRadiusPx + 2f, center = Offset(scr.x, scr.y + 2f))
                     drawCircle(color = Color.White, radius = camRadiusPx, center = scr)
                     drawCircle(color = badgeColor, radius = camRadiusPx - 2.2.dp.toPx(), center = scr)
@@ -666,6 +713,37 @@ fun InteractiveRouteMap(
             }
         }
 
+        // Prompt banner while in Tap-to-Pin Hazard mode
+        if (isAddHazardMode) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AddLocationAlt,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Chạm vào bản đồ để ghim camera / biển tốc độ",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+        }
+
         // Tapped Speed Sign or Enforcement Camera tooltip card
         selectedMarker?.let { info ->
             Card(
@@ -673,16 +751,20 @@ fun InteractiveRouteMap(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)),
                 border = BorderStroke(
                     1.dp,
-                    if (info.isCamera) Color(0xFFE65100) else Color(0xFFD32F2F)
+                    when {
+                        info.isCustom -> Color(0xFF00ACC1)
+                        info.isCamera -> Color(0xFFE65100)
+                        else -> Color(0xFFD32F2F)
+                    }
                 ),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(start = 10.dp, end = 64.dp, bottom = 10.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
                         imageVector = if (info.isCamera) Icons.Rounded.CameraAlt else Icons.Rounded.Speed,
@@ -705,21 +787,36 @@ fun InteractiveRouteMap(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    if (info.isCustom && onDeleteCustomHazard != null) {
+                        IconButton(
+                            onClick = {
+                                onDeleteCustomHazard(info.id)
+                                selectedMarker = null
+                            },
+                            modifier = Modifier.testTag("delete_custom_hazard_marker")
+                        ) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete saved hazard pin",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                     IconButton(
-                        onClick = { selectedMarker = null },
-                        modifier = Modifier.size(32.dp)
+                        onClick = { selectedMarker = null }
                     ) {
                         Icon(
                             Icons.Rounded.Close,
                             contentDescription = "Close marker details",
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
             }
         }
 
-        // Top-right Expand, Fit Route, Zoom +/- & My Location controls
+        // Top-right Expand, Add Pin, Fit Route, Zoom +/- & My Location controls
         Column(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -732,6 +829,22 @@ fun InteractiveRouteMap(
                     modifier = Modifier.testTag("expand_map_picker_button")
                 ) {
                     Icon(Icons.Rounded.OpenInFull, contentDescription = "Open full map view")
+                }
+            }
+            if (onAddHazardAtLocation != null && !showCenterDropPin) {
+                FilledTonalIconButton(
+                    onClick = { isAddHazardMode = !isAddHazardMode },
+                    modifier = Modifier.testTag("add_hazard_pin_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AddLocationAlt,
+                        contentDescription = "Add speed sign or camera pin on map",
+                        tint = if (isAddHazardMode) {
+                            Color(0xFF00ACC1)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
                 }
             }
             if (onFitRoute != null && activeRoute != null) {
@@ -1020,6 +1133,9 @@ fun FullRouteMapDialog(
     activeRoute: ActiveRoute?,
     cameras: List<TrafficCameraHazard>,
     speedSigns: List<RouteSpeedSign>,
+    customHazardIds: Set<Long> = emptySet(),
+    onAddHazardAtLocation: ((LatLngPoint) -> Unit)? = null,
+    onDeleteCustomHazard: ((Long) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var center by remember { mutableStateOf(initialCenter) }
@@ -1055,6 +1171,9 @@ fun FullRouteMapDialog(
                     activeRoute = activeRoute,
                     cameras = cameras,
                     speedSigns = speedSigns,
+                    customHazardIds = customHazardIds,
+                    onAddHazardAtLocation = onAddHazardAtLocation,
+                    onDeleteCustomHazard = onDeleteCustomHazard,
                     isFollowingGps = followGps,
                     onRecenterGps = {
                         followGps = true

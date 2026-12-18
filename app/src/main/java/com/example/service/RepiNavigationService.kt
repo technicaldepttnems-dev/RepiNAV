@@ -30,7 +30,7 @@ class RepiNavigationService : Service() {
             return START_NOT_STICKY
         }
 
-        val instruction = intent?.getStringExtra(EXTRA_INSTRUCTION) ?: "Active Repi Band Navigation"
+        val instruction = intent?.getStringExtra(EXTRA_INSTRUCTION) ?: "Đang dẫn đường Repi Band"
         val distance = intent?.getStringExtra(EXTRA_DISTANCE) ?: ""
         ensureChannel(this)
 
@@ -67,7 +67,7 @@ class RepiNavigationService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_directions)
             .setContentTitle(title)
-            .setContentText("Syncing turn-by-turn alerts to Repi Band")
+            .setContentText("Đang gửi chỉ đường & cảnh báo tới Repi Band")
             .setOngoing(true)
             .setContentIntent(openIntent)
             .build()
