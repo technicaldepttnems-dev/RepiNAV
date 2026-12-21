@@ -11,8 +11,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -21,35 +24,50 @@ import com.example.R
 
 class RepiNavigationService : Service() {
 
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP_APP) {
+            releaseKeepAliveLocks()
             RepiAppLifecycleBridge.requestStopApp()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_STOP) {
+            releaseKeepAliveLocks()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
 
-        val instruction = intent?.getStringExtra(EXTRA_INSTRUCTION) ?: "Đang dẫn đường Repi Band"
+        val instruction = intent?.getStringExtra(EXTRA_INSTRUCTION) ?: "RepiNav đang dẫn đường"
         val distance = intent?.getStringExtra(EXTRA_DISTANCE) ?: ""
+        val keepAliveActive = intent?.getBooleanExtra(EXTRA_KEEP_ALIVE, false) ?: false
+        val streamingActive = intent?.getBooleanExtra(EXTRA_STREAMING_ACTIVE, false) ?: false
         ensureChannel(this)
 
-        val notification = buildNotification(instruction, distance)
+        if (keepAliveActive || streamingActive) {
+            acquireKeepAliveLocks()
+        } else {
+            releaseKeepAliveLocks()
+        }
+
+        val notification = buildNotification(instruction, distance, streamingActive)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val allowedMask = resolveAllowedFgsTypeMask(this)
             if (allowedMask == 0) {
+                releaseKeepAliveLocks()
                 stopSelf()
                 return START_NOT_STICKY
             }
             try {
                 startForeground(NOTIFICATION_ID, notification, allowedMask)
             } catch (_: SecurityException) {
+                releaseKeepAliveLocks()
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -59,7 +77,61 @@ class RepiNavigationService : Service() {
         return START_STICKY
     }
 
-    private fun buildNotification(instruction: String, distance: String): Notification {
+    override fun onDestroy() {
+        releaseKeepAliveLocks()
+        super.onDestroy()
+    }
+
+    private fun acquireKeepAliveLocks() {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm != null) {
+            val wl = wakeLock ?: pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "RepiNav:Esp32LiveMapWakeLock"
+            ).apply {
+                setReferenceCounted(false)
+                wakeLock = this
+            }
+            if (!wl.isHeld) {
+                runCatching { wl.acquire(WAKE_LOCK_TIMEOUT_MS) }
+            }
+        }
+
+        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        if (wm != null) {
+            @Suppress("DEPRECATION")
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            val lock = wifiLock ?: wm.createWifiLock(
+                mode,
+                "RepiNav:Esp32LiveMapWifiLock"
+            ).apply {
+                setReferenceCounted(false)
+                wifiLock = this
+            }
+            if (!lock.isHeld) {
+                runCatching { lock.acquire() }
+            }
+        }
+    }
+
+    private fun releaseKeepAliveLocks() {
+        wakeLock?.let { wl ->
+            if (wl.isHeld) runCatching { wl.release() }
+        }
+        wifiLock?.let { lock ->
+            if (lock.isHeld) runCatching { lock.release() }
+        }
+    }
+
+    private fun buildNotification(
+        instruction: String,
+        distance: String,
+        streamingActive: Boolean
+    ): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -87,10 +159,15 @@ class RepiNavigationService : Service() {
             .build()
 
         val title = if (distance.isNotBlank()) "$distance • $instruction" else instruction
+        val body = if (streamingActive) {
+            "Đang truyền Live Map ESP32 (tắt màn hình vẫn chạy) · Bấm Dừng để thoát"
+        } else {
+            "Đang chạy RepiNav · Bấm Dừng để thoát và ngắt âm thanh"
+        }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_directions)
             .setContentTitle(title)
-            .setContentText("Đang chạy RepiNav · Bấm Dừng để thoát và ngắt âm thanh")
+            .setContentText(body)
             .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
@@ -106,6 +183,7 @@ class RepiNavigationService : Service() {
         private const val ALERT_CHANNEL_ID = "repinav_watch_mirror_v2"
         private const val NOTIFICATION_ID = 4091
         private const val TURN_ALERT_BASE_ID = 5000
+        private const val WAKE_LOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L // 4 hours max per session
         private var alertSeq = 0
         private var lastAlertNotificationId: Int? = null
         const val ACTION_START = "com.example.action.START_NAV"
@@ -113,6 +191,25 @@ class RepiNavigationService : Service() {
         const val ACTION_STOP_APP = "com.example.action.STOP_APP"
         const val EXTRA_INSTRUCTION = "extra_instruction"
         const val EXTRA_DISTANCE = "extra_distance"
+        const val EXTRA_KEEP_ALIVE = "extra_keep_alive"
+        const val EXTRA_STREAMING_ACTIVE = "extra_streaming_active"
+
+        fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+            } else {
+                true
+            }
+        }
+
+        fun buildBatteryOptimizationSettingsIntent(): Intent {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            } else {
+                Intent(Settings.ACTION_SETTINGS)
+            }
+        }
 
         fun hasLocationPermission(context: Context): Boolean {
             val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
@@ -226,16 +323,24 @@ class RepiNavigationService : Service() {
             }
         }
 
-        fun startOrUpdate(context: Context, instruction: String, distance: String) {
+        fun startOrUpdate(
+            context: Context,
+            instruction: String,
+            distance: String,
+            keepAlive: Boolean = false,
+            streamingActive: Boolean = false
+        ) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && resolveAllowedFgsTypeMask(context) == 0) {
                 // Skip FGS promotion when neither Location nor Bluetooth runtime permissions are granted yet;
-                // simulation, Watch Mirror notifications, and TTS continue running safely in-process.
+                // simulation, notifications, and TTS continue running safely in-process.
                 return
             }
             val intent = Intent(context, RepiNavigationService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_INSTRUCTION, instruction)
                 putExtra(EXTRA_DISTANCE, distance)
+                putExtra(EXTRA_KEEP_ALIVE, keepAlive)
+                putExtra(EXTRA_STREAMING_ACTIVE, streamingActive)
             }
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

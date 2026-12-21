@@ -27,11 +27,20 @@ import com.example.navigation.PlaceSearchResult
 import com.example.navigation.RoadHazardRepository
 import com.example.navigation.RouteStep
 import com.example.navigation.RoutingRepository
+import com.example.esp32.Esp32BleConnectionState
+import com.example.esp32.Esp32BleDevice
+import com.example.esp32.Esp32BleProvisioner
+import com.example.esp32.Esp32BleWifiStatus
+import com.example.esp32.Esp32LiveMapStreamer
+import com.example.esp32.Esp32StreamConfig
+import com.example.esp32.Esp32StreamState
+import com.example.esp32.Esp32WifiProvisionPhase
 import com.example.service.ParsedVietmapAlert
 import com.example.service.RepiNavigationService
 import com.example.service.RepiAppLifecycleBridge
 import com.example.service.VietmapBridge
 import com.example.service.VietmapRelayState
+import com.example.ui.components.MapTileStyle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +48,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -53,6 +64,8 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
     private val routingRepo = RoutingRepository()
     private val roadHazardRepo = RoadHazardRepository()
     val navigationEngine = NavigationEngine(application, bleManager, routingRepo, roadHazardRepo, voiceAlertManager)
+    val esp32Streamer = Esp32LiveMapStreamer()
+    val esp32BleProvisioner = Esp32BleProvisioner(application)
 
     val preferences: StateFlow<RepiUserPreferences> = prefsRepo.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, RepiUserPreferences())
@@ -69,6 +82,11 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
     val watchAudioStatus: StateFlow<WatchAudioStatus> = voiceAlertManager.audioStatus
     val audioProfileState: StateFlow<AudioProfileControlState> = bluetoothAudioController.state
     val vietmapRelayState: StateFlow<VietmapRelayState> = VietmapBridge.relayState
+    val esp32StreamState: StateFlow<Esp32StreamState> = esp32Streamer.state
+    val esp32BleState: StateFlow<Esp32BleConnectionState> = esp32BleProvisioner.connectionState
+    val discoveredEsp32Devices: StateFlow<List<Esp32BleDevice>> = esp32BleProvisioner.discoveredDevices
+    val esp32BleWifiStatus: StateFlow<Esp32BleWifiStatus> = esp32BleProvisioner.wifiStatus
+    val esp32BleNote: StateFlow<String> = esp32BleProvisioner.statusNote
     val navState: StateFlow<NavigationUiState> = navigationEngine.uiState
 
     private val _shouldCloseApp = MutableStateFlow(false)
@@ -123,41 +141,75 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
                 )
                 VietmapBridge.relayEnabled = prefs.vietmapRelayEnabled
                 VietmapBridge.voiceRelayEnabled = prefs.vietmapRelayVoiceEnabled
-                if (!autoReconnectAttempted &&
-                    prefs.autoReconnect &&
-                    !prefs.savedDeviceAddress.isNullOrBlank() &&
-                    bleManager.hasConnectPermission() &&
-                    bleManager.isBluetoothEnabled() &&
-                    bleState.value is BleConnectionState.Disconnected
-                ) {
-                    autoReconnectAttempted = true
-                    bleManager.connectToDevice(prefs.savedDeviceAddress, prefs.savedDeviceName)
+            }
+        }
+
+        // Automatically fill ESP32 IP & Port once ESP32 joins phone Wi-Fi hotspot via BLE
+        viewModelScope.launch {
+            esp32BleWifiStatus.collectLatest { st ->
+                val ip = st.ipAddress
+                if (st.phase == Esp32WifiProvisionPhase.CONNECTED && !ip.isNullOrBlank()) {
+                    prefsRepo.setEsp32Host(ip)
+                    prefsRepo.setEsp32Port(st.port)
                 }
             }
         }
 
-        // Keep Foreground Service notification visible while RepiNav runs (includes "Dừng" button)
+        // Keep Foreground Service notification + WakeLock/WifiLock active while navigating or streaming ESP32 Live Map
         viewModelScope.launch {
-            navState.collectLatest { state ->
-                if (appStoppedByUser) return@collectLatest
-                if (state.isNavigating) {
-                    val distText = DistanceFormatter.format(
-                        state.distanceToNextTurnMeters,
-                        preferences.value.useMetricUnits
-                    )
-                    RepiNavigationService.startOrUpdate(
-                        getApplication(),
-                        state.currentInstruction,
-                        distText
-                    )
-                } else {
-                    RepiNavigationService.startOrUpdate(
-                        getApplication(),
-                        "RepiNav đang chạy",
-                        ""
-                    )
-                }
+            combine(
+                navState,
+                esp32StreamState
+            ) { state, stream ->
+                Triple(
+                    state,
+                    stream.isStreaming,
+                    stream.framesSent
+                )
             }
+                .distinctUntilChanged { old, new ->
+                    old.first.isNavigating == new.first.isNavigating &&
+                        old.first.currentInstruction == new.first.currentInstruction &&
+                        old.first.distanceToNextTurnMeters == new.first.distanceToNextTurnMeters &&
+                        old.second == new.second
+                }
+                .collectLatest { (state, isStreaming, _) ->
+                    if (appStoppedByUser) return@collectLatest
+                    val keepAlive = state.isNavigating || isStreaming
+                    when {
+                        state.isNavigating -> {
+                            val distText = DistanceFormatter.format(
+                                state.distanceToNextTurnMeters,
+                                preferences.value.useMetricUnits
+                            )
+                            RepiNavigationService.startOrUpdate(
+                                context = getApplication(),
+                                instruction = state.currentInstruction,
+                                distance = distText,
+                                keepAlive = keepAlive,
+                                streamingActive = isStreaming
+                            )
+                        }
+                        isStreaming -> {
+                            RepiNavigationService.startOrUpdate(
+                                context = getApplication(),
+                                instruction = "Live Map ESP32 đang phát",
+                                distance = "",
+                                keepAlive = true,
+                                streamingActive = true
+                            )
+                        }
+                        else -> {
+                            RepiNavigationService.startOrUpdate(
+                                context = getApplication(),
+                                instruction = "RepiNav đang chạy",
+                                distance = "",
+                                keepAlive = false,
+                                streamingActive = false
+                            )
+                        }
+                    }
+                }
         }
 
         // Keep custom user-pinned cameras & speed signs synced to NavigationEngine
@@ -175,9 +227,6 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
             stopAppAndAudio()
         }
 
-        // Automatically try enabling Phone Calls (HFP) & Media Audio (A2DP) for REPIBAND on startup
-        requestEnableWatchAudioProfiles()
-
         if (navigationEngine.hasLocationPermission()) {
             navigationEngine.startLocationTracking()
         }
@@ -192,10 +241,9 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
         }
         when {
             parsed.isCameraWarning -> {
-                bleManager.sendTrafficCameraAlert(
-                    cameraLabel = parsed.title.ifBlank { "Camera phạt nguội (Vietmap)" },
-                    formattedDistance = distText.ifBlank { "Phía trước" },
-                    cameraSpeedLimitKmh = parsed.speedLimitKmh
+                navigationEngine.applyExternalRelayHint(
+                    speedLimitKmh = parsed.speedLimitKmh,
+                    cameraDistanceMeters = parsed.distanceMeters.takeIf { it > 0 }
                 )
                 if (prefs.vietmapRelayVoiceEnabled) {
                     voiceAlertManager.speakCameraWarning(
@@ -207,55 +255,25 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
             parsed.isSpeedWarning -> {
                 val limit = parsed.speedLimitKmh ?: navState.value.roadSpeedLimitKmh ?: 50
                 val cur = parsed.currentSpeedKmh ?: navState.value.currentSpeedKmh
+                navigationEngine.applyExternalRelayHint(
+                    speedLimitKmh = limit,
+                    currentSpeedKmh = cur,
+                    streetName = parsed.body.ifBlank { null }
+                )
                 if (cur > limit) {
-                    bleManager.sendSpeedLimitAlert(
-                        currentSpeedKmh = cur,
-                        speedLimitKmh = limit,
-                        roadName = parsed.body.ifBlank { "Vietmap Live" }
-                    )
                     if (prefs.vietmapRelayVoiceEnabled) {
                         voiceAlertManager.speakSpeedWarning(cur, limit)
                     }
-                } else {
-                    val packet = RepiBandProtocol.NavigationPacket(
-                        maneuver = RepiBandProtocol.ManeuverType.OFF_ROUTE,
-                        distanceMeters = parsed.distanceMeters,
-                        alertStage = RepiBandProtocol.AlertStage.PREPARE_150M,
-                        etaMinutes = 0,
-                        speedKmh = cur,
-                        instructionText = parsed.title,
-                        streetName = parsed.body
-                    )
-                    bleManager.sendTurnAlert(
-                        packet = packet,
-                        formattedDistance = "${limit}km/h",
-                        vibrationIntensity = prefs.vibrationIntensity
-                    )
-                    if (prefs.vietmapRelayVoiceEnabled) {
-                        voiceAlertManager.speakSpeedLimitZone(limit, parsed.body)
-                    }
+                } else if (prefs.vietmapRelayVoiceEnabled) {
+                    voiceAlertManager.speakSpeedLimitZone(limit, parsed.body)
                 }
             }
             else -> {
-                val stage = when {
-                    parsed.maneuver == RepiBandProtocol.ManeuverType.ARRIVE -> RepiBandProtocol.AlertStage.ARRIVED
-                    parsed.distanceMeters in 1..40 -> RepiBandProtocol.AlertStage.IMMEDIATE_40M
-                    parsed.distanceMeters in 41..200 -> RepiBandProtocol.AlertStage.PREPARE_150M
-                    else -> RepiBandProtocol.AlertStage.ADVANCE_500M
-                }
-                val packet = RepiBandProtocol.NavigationPacket(
+                navigationEngine.applyExternalRelayHint(
                     maneuver = parsed.maneuver,
-                    distanceMeters = parsed.distanceMeters,
-                    alertStage = stage,
-                    etaMinutes = 0,
-                    speedKmh = navState.value.currentSpeedKmh,
                     instructionText = parsed.title,
-                    streetName = parsed.body
-                )
-                bleManager.sendTurnAlert(
-                    packet = packet,
-                    formattedDistance = distText,
-                    vibrationIntensity = prefs.vibrationIntensity
+                    streetName = parsed.body,
+                    distanceMeters = parsed.distanceMeters.takeIf { it > 0 }
                 )
                 if (prefs.vietmapRelayVoiceEnabled) {
                     voiceAlertManager.speakTurnInstruction(parsed.title, distText)
@@ -686,9 +704,117 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
         return bluetoothAudioController.buildBluetoothSettingsIntent()
     }
 
+    fun setEsp32Host(host: String) {
+        viewModelScope.launch { prefsRepo.setEsp32Host(host) }
+    }
+
+    fun setEsp32Port(port: Int) {
+        viewModelScope.launch { prefsRepo.setEsp32Port(port) }
+    }
+
+    fun setEsp32Landscape(landscape: Boolean) {
+        viewModelScope.launch { prefsRepo.setEsp32Landscape(landscape) }
+    }
+
+    fun setEsp32Fps(fps: Int) {
+        viewModelScope.launch { prefsRepo.setEsp32Fps(fps) }
+    }
+
+    fun setEsp32JpegQuality(quality: Int) {
+        viewModelScope.launch { prefsRepo.setEsp32JpegQuality(quality) }
+    }
+
+    fun setEsp32MapZoom(zoom: Int) {
+        viewModelScope.launch { prefsRepo.setEsp32MapZoom(zoom) }
+    }
+
+    private fun currentEsp32Config(): Esp32StreamConfig {
+        val prefs = preferences.value
+        return Esp32StreamConfig(
+            host = prefs.esp32Host,
+            port = prefs.esp32Port,
+            landscape = prefs.esp32Landscape,
+            fps = prefs.esp32Fps,
+            jpegQuality = prefs.esp32JpegQuality,
+            zoom = prefs.esp32MapZoom
+        )
+    }
+
+    fun testEsp32Connection(hostOverride: String? = null, portOverride: Int? = null) {
+        val base = currentEsp32Config()
+        val cfg = base.copy(
+            host = hostOverride ?: base.host,
+            port = portOverride ?: base.port
+        )
+        viewModelScope.launch {
+            if (hostOverride != null) prefsRepo.setEsp32Host(hostOverride)
+            if (portOverride != null) prefsRepo.setEsp32Port(portOverride)
+            esp32Streamer.testConnection(cfg)
+        }
+    }
+
+    fun startEsp32Streaming(hostOverride: String? = null, portOverride: Int? = null) {
+        viewModelScope.launch {
+            if (hostOverride != null) prefsRepo.setEsp32Host(hostOverride)
+            if (portOverride != null) prefsRepo.setEsp32Port(portOverride)
+            val nav = navState.value
+            val distText = if (nav.isNavigating) {
+                DistanceFormatter.format(nav.distanceToNextTurnMeters, preferences.value.useMetricUnits)
+            } else {
+                ""
+            }
+            RepiNavigationService.startOrUpdate(
+                context = getApplication(),
+                instruction = if (nav.isNavigating) nav.currentInstruction else "Live Map ESP32 đang phát",
+                distance = distText,
+                keepAlive = true,
+                streamingActive = true
+            )
+            esp32Streamer.startStreaming(
+                configProvider = { currentEsp32Config() },
+                navStateProvider = { navState.value },
+                mapStyleProvider = { MapTileStyle.fromId(preferences.value.mapTileStyle) },
+                useMetricProvider = { preferences.value.useMetricUnits }
+            )
+        }
+    }
+
+    fun startEsp32BleScan() {
+        esp32BleProvisioner.startScan()
+    }
+
+    fun stopEsp32BleScan() {
+        esp32BleProvisioner.stopScan()
+    }
+
+    fun connectEsp32Ble(device: Esp32BleDevice) {
+        esp32BleProvisioner.connect(device)
+    }
+
+    fun disconnectEsp32Ble() {
+        esp32BleProvisioner.disconnect()
+    }
+
+    fun sendWifiConfigToEsp32(ssid: String, password: String) {
+        viewModelScope.launch {
+            prefsRepo.setEsp32WifiSsid(ssid)
+        }
+        esp32BleProvisioner.sendWifiConfig(ssid, password)
+    }
+
+    fun sendEsp32BleControl(command: String) {
+        esp32BleProvisioner.sendControlCommand(command)
+    }
+
+    fun stopEsp32Streaming() {
+        esp32Streamer.stopStreaming()
+    }
+
     fun stopAppAndAudio() {
         appStoppedByUser = true
         val prefs = preferences.value
+        esp32Streamer.stopStreaming()
+        esp32BleProvisioner.release()
         navigationEngine.stopNavigation()
         navigationEngine.stopLocationTracking()
         voiceAlertManager.stopAndReleaseSco()
@@ -707,6 +833,8 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
         super.onCleared()
         RepiAppLifecycleBridge.onStopAppRequested = null
         VietmapBridge.attachHandler(null)
+        esp32Streamer.shutdown()
+        esp32BleProvisioner.release()
         navigationEngine.stopLocationTracking()
         bleManager.stopScan()
         voiceAlertManager.release()

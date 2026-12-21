@@ -11,12 +11,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.Navigation
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Watch
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -65,8 +65,8 @@ private sealed class RepiRoute(
     data object Devices : RepiRoute(
         route = "devices",
         labelRes = R.string.nav_tab_band,
-        selectedIcon = Icons.Rounded.Watch,
-        unselectedIcon = Icons.Outlined.Watch,
+        selectedIcon = Icons.Rounded.CastConnected,
+        unselectedIcon = Icons.Outlined.Cast,
         testTag = "nav_devices"
     )
 

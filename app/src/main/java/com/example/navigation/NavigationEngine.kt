@@ -51,6 +51,7 @@ class NavigationEngine(
     private var speedAlertTickerJob: Job? = null
     private var hazardFetchJob: Job? = null
     private var routeHazardFetchJob: Job? = null
+    private var rerouteJob: Job? = null
     private var locationUpdatesActive = false
 
     // Alert deduplication keys: "stepIndex:AlertStage"
@@ -63,6 +64,17 @@ class NavigationEngine(
     private var lastZoneReminderTimeMs: Long = 0L
     private var lastAnnouncedSpeedLimitKmh: Int? = null
     private var wasOverSpeed: Boolean = false
+
+    // Off-route auto-rerouting state
+    private var offRouteFixCount: Int = 0
+    private var isRerouting: Boolean = false
+    private var lastRerouteTimeMs: Long = 0L
+
+    private companion object {
+        const val OFF_ROUTE_THRESHOLD_METERS = 45.0
+        const val OFF_ROUTE_CONFIRM_FIXES = 2
+        const val REROUTE_COOLDOWN_MS = 12_000L
+    }
 
     private var useMetricUnits: Boolean = true
     private var preTurnThresholdMeters: Int = 150
@@ -224,12 +236,17 @@ class NavigationEngine(
         val route = _uiState.value.activeRoute ?: return
         simulationJob?.cancel()
         speedAlertTickerJob?.cancel()
+        rerouteJob?.cancel()
+        rerouteJob = null
         triggeredAlerts.clear()
         alertedCameraIds.clear()
         lastSpeedAlertTimeMs = 0L
         lastZoneReminderTimeMs = 0L
         lastAnnouncedSpeedLimitKmh = null
         wasOverSpeed = false
+        offRouteFixCount = 0
+        isRerouting = false
+        lastRerouteTimeMs = 0L
 
         if (route.steps.isEmpty()) return
 
@@ -237,6 +254,8 @@ class NavigationEngine(
             it.copy(
                 isNavigating = true,
                 isSimulating = simulateRoute,
+                isRerouting = false,
+                offRouteDistanceMeters = 0,
                 currentStepIndex = 0,
                 currentLocation = if (simulateRoute) route.steps.first().maneuverLocation else it.currentLocation,
                 errorMessage = null
@@ -276,17 +295,51 @@ class NavigationEngine(
         simulationJob = null
         speedAlertTickerJob?.cancel()
         speedAlertTickerJob = null
+        rerouteJob?.cancel()
+        rerouteJob = null
         triggeredAlerts.clear()
         lastSpeedAlertTimeMs = 0L
         lastZoneReminderTimeMs = 0L
         lastAnnouncedSpeedLimitKmh = null
         wasOverSpeed = false
+        offRouteFixCount = 0
+        isRerouting = false
         _uiState.update {
             it.copy(
                 isNavigating = false,
                 isSimulating = false,
+                isRerouting = false,
+                offRouteDistanceMeters = 0,
                 alertStage = RepiBandProtocol.AlertStage.CRUISE,
                 currentSpeedKmh = 0
+            )
+        }
+    }
+
+    /**
+     * Reflects external speed/turn/camera alerts relayed from Vietmap Live or WYN
+     * directly inside NavigationUiState so the ESP32 Live Map HUD displays them immediately.
+     */
+    fun applyExternalRelayHint(
+        maneuver: RepiBandProtocol.ManeuverType? = null,
+        instructionText: String? = null,
+        streetName: String? = null,
+        distanceMeters: Int? = null,
+        speedLimitKmh: Int? = null,
+        currentSpeedKmh: Int? = null,
+        cameraDistanceMeters: Int? = null
+    ) {
+        _uiState.update { state ->
+            val newLimit = speedLimitKmh ?: state.roadSpeedLimitKmh
+            val newSpeed = currentSpeedKmh ?: state.currentSpeedKmh
+            state.copy(
+                currentManeuver = maneuver ?: state.currentManeuver,
+                currentInstruction = instructionText?.takeIf { it.isNotBlank() } ?: state.currentInstruction,
+                currentStreet = streetName?.takeIf { it.isNotBlank() } ?: state.currentStreet,
+                distanceToNextTurnMeters = distanceMeters?.takeIf { it > 0 } ?: state.distanceToNextTurnMeters,
+                roadSpeedLimitKmh = newLimit,
+                isOverSpeedLimit = newLimit != null && newSpeed > newLimit + 3,
+                nearestCameraDistanceMeters = cameraDistanceMeters?.takeIf { it > 0 } ?: state.nearestCameraDistanceMeters
             )
         }
     }
@@ -313,6 +366,34 @@ class NavigationEngine(
         val route = _uiState.value.activeRoute ?: return
         var stepIdx = _uiState.value.currentStepIndex
         if (stepIdx >= route.steps.size) return
+
+        // Evaluate distance from active route polyline for Google Maps-style auto-rerouting
+        val distFromRoute = RouteGeometryUtils.distancePointToPolylineMeters(userPoint, route.geometry)
+        val distFromRouteInt = distFromRoute.roundToInt()
+        if (distFromRoute > OFF_ROUTE_THRESHOLD_METERS) {
+            offRouteFixCount++
+            val now = System.currentTimeMillis()
+            if (offRouteFixCount >= OFF_ROUTE_CONFIRM_FIXES &&
+                !isRerouting &&
+                (now - lastRerouteTimeMs) >= REROUTE_COOLDOWN_MS
+            ) {
+                triggerAutoReroute(userPoint, route, speedKmh)
+                return
+            }
+        } else {
+            offRouteFixCount = 0
+        }
+
+        if (isRerouting) {
+            _uiState.update {
+                it.copy(
+                    currentSpeedKmh = speedKmh,
+                    offRouteDistanceMeters = distFromRouteInt,
+                    isRerouting = true
+                )
+            }
+            return
+        }
 
         // The upcoming maneuver is at stepIdx + 1 (or stepIdx if last step)
         val upcomingStep = route.steps.getOrNull(stepIdx + 1) ?: route.steps[stepIdx]
@@ -347,6 +428,8 @@ class NavigationEngine(
                 etaMinutes = etaMin,
                 currentSpeedKmh = speedKmh,
                 alertStage = stage,
+                offRouteDistanceMeters = distFromRouteInt,
+                isRerouting = false,
                 nextStepPreview = route.steps.getOrNull(stepIdx + 2)
             )
         }
@@ -359,6 +442,85 @@ class NavigationEngine(
             speedKmh = speedKmh,
             stage = stage
         )
+    }
+
+    private fun triggerAutoReroute(
+        userPoint: LatLngPoint,
+        oldRoute: ActiveRoute,
+        speedKmh: Int
+    ) {
+        val destination = oldRoute.geometry.lastOrNull() ?: return
+        isRerouting = true
+        lastRerouteTimeMs = System.currentTimeMillis()
+        offRouteFixCount = 0
+
+        _uiState.update {
+            it.copy(
+                isRerouting = true,
+                currentManeuver = RepiBandProtocol.ManeuverType.OFF_ROUTE,
+                currentInstruction = "Đang tính lại tuyến đường...",
+                currentStreet = oldRoute.destinationName,
+                currentSpeedKmh = speedKmh,
+                errorMessage = null
+            )
+        }
+        voiceAlertManager?.speakRerouting()
+
+        rerouteJob?.cancel()
+        rerouteJob = scope.launch {
+            val result = routingRepository.fetchRoute(
+                origin = userPoint,
+                originName = "Vị trí hiện tại",
+                destination = destination,
+                destinationName = oldRoute.destinationName,
+                profile = oldRoute.profile
+            )
+            result.onSuccess { newRoute ->
+                if (!_uiState.value.isNavigating) {
+                    isRerouting = false
+                    return@onSuccess
+                }
+                triggeredAlerts.clear()
+                alertedCameraIds.clear()
+                offRouteFixCount = 0
+                isRerouting = false
+
+                val firstStep = newRoute.steps.firstOrNull()
+                val nextTarget = newRoute.steps.getOrNull(1) ?: firstStep
+                val distFirst = (firstStep?.distanceMeters ?: newRoute.totalDistanceMeters).roundToInt()
+                val etaMin = (newRoute.totalDurationSeconds / 60.0).roundToInt().coerceAtLeast(1)
+
+                _uiState.update {
+                    it.copy(
+                        activeRoute = newRoute,
+                        currentStepIndex = 0,
+                        currentManeuver = nextTarget?.maneuver ?: RepiBandProtocol.ManeuverType.STRAIGHT,
+                        currentInstruction = nextTarget?.instruction ?: "Đã cập nhật tuyến đường mới",
+                        currentStreet = nextTarget?.streetName ?: oldRoute.destinationName,
+                        distanceToNextTurnMeters = distFirst,
+                        remainingDistanceMeters = newRoute.totalDistanceMeters.roundToInt(),
+                        etaMinutes = etaMin,
+                        nextStepPreview = newRoute.steps.getOrNull(2),
+                        alertStage = resolveAlertStage(distFirst),
+                        isRerouting = false,
+                        offRouteDistanceMeters = 0,
+                        errorMessage = null
+                    )
+                }
+
+                voiceAlertManager?.speakRouteUpdated()
+                refreshRouteHazards(newRoute.geometry)
+                refreshRoadHazards(userPoint, force = true)
+            }.onFailure {
+                isRerouting = false
+                _uiState.update {
+                    it.copy(
+                        isRerouting = false,
+                        errorMessage = "Không tính lại được tuyến đường, sẽ tự thử lại khi có mạng."
+                    )
+                }
+            }
+        }
     }
 
     private fun runRouteSimulation(route: ActiveRoute) {

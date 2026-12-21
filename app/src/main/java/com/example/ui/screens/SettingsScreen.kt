@@ -95,70 +95,9 @@ fun SettingsScreen(
         ) {
             item {
                 Text(
-                    text = "Settings & Protocol",
+                    text = "Cài đặt",
                     style = MaterialTheme.typography.headlineMedium
                 )
-            }
-
-            // 1. Saved Repi Band Card
-            item {
-                Card(
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(
-                            text = "Paired Smartband",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = if (!prefs.savedDeviceAddress.isNullOrBlank()) {
-                                "${prefs.savedDeviceName ?: "Repi Band"} (${prefs.savedDeviceAddress})"
-                            } else {
-                                "No saved Repi Band yet"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Auto-Reconnect on Launch", style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    "Reconnects automatically to your last paired Repi Band",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = prefs.autoReconnect,
-                                onCheckedChange = { viewModel.setAutoReconnect(it) },
-                                modifier = Modifier.testTag("auto_reconnect_switch")
-                            )
-                        }
-
-                        if (!prefs.savedDeviceAddress.isNullOrBlank()) {
-                            OutlinedButton(
-                                onClick = { viewModel.forgetSavedBand() },
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("forget_band_button")
-                            ) {
-                                Text("Forget Saved Band")
-                            }
-                        }
-                    }
-                }
             }
 
             // 1b. Vietmap Live Notification Relay Card
@@ -209,7 +148,7 @@ fun SettingsScreen(
                         }
 
                         Text(
-                            text = "Bắt thông báo chỉ đường, tốc độ, khu dân cư & camera từ app Vietmap Live hoặc WYN rồi chuyển tiếp sang đồng hồ (H Band) và loa tiếng Việt.",
+                            text = "Bắt thông báo chỉ đường, tốc độ, khu dân cư & camera từ app Vietmap Live hoặc WYN rồi hiển thị lên màn hình ESP32 Live Map và đọc tiếng Việt qua loa.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -220,9 +159,9 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Chuyển tiếp sang đồng hồ", style = MaterialTheme.typography.bodyLarge)
+                                Text("Chuyển tiếp lên ESP32 Live Map", style = MaterialTheme.typography.bodyLarge)
                                 Text(
-                                    "Tự gửi mũi tên / camera / tốc độ từ Vietmap & WYN",
+                                    "Tự cập nhật mũi tên / camera / tốc độ từ Vietmap & WYN",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -344,33 +283,12 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
-                            text = "Haptic & Turn Alerts",
+                            text = "Cảnh báo rẽ & Giọng đọc tiếng Việt",
                             style = MaterialTheme.typography.titleMedium
                         )
 
                         Text(
-                            text = "Wrist Vibration Intensity",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            val levels = listOf(0 to "Off", 1 to "Mild", 2 to "Strong")
-                            levels.forEach { (level, label) ->
-                                FilterChip(
-                                    selected = prefs.vibrationIntensity == level,
-                                    onClick = { viewModel.setVibrationIntensity(level) },
-                                    label = { Text(label) },
-                                    modifier = Modifier.testTag("vib_level_$level")
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                        Text(
-                            text = "Pre-Turn Warning Distance",
+                            text = "Khoảng cách báo trước khi rẽ",
                             style = MaterialTheme.typography.labelLarge
                         )
                         Row(
@@ -395,7 +313,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Voice Alerts on Watch Speaker", style = MaterialTheme.typography.bodyLarge)
+                                Text("Đọc cảnh báo tiếng Việt", style = MaterialTheme.typography.bodyLarge)
                                 Text(
                                     watchAudioStatus.routeSummary,
                                     style = MaterialTheme.typography.bodyMedium,
@@ -410,7 +328,7 @@ fun SettingsScreen(
                         }
 
                         Text(
-                            text = "Watch Audio Route",
+                            text = "Đường xuất âm thanh",
                             style = MaterialTheme.typography.labelLarge
                         )
                         Row(
@@ -671,49 +589,6 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. GATT Protocol Spec Reference Card
-            item {
-                Card(
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "Repi Band BLE GATT Spec",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        val specs = listOf(
-                            "Repi Nav Service" to "0000FEE0-...-00805F9B34FB",
-                            "Nav Frame Char (0xFF01)" to "Magic RN | Opcode | Dist | ETA | Text | XOR",
-                            "Haptic Char (0xFF02)" to "Magic RH | Pattern | Repeat | ms | Level",
-                            "SIG Alert Notif (0x1811)" to "0x2A46 New Alert (Cat 0x05 + UTF-8)",
-                            "SIG Immediate Alert" to "0x1802 / 0x2A06 (0x00, 0x01, 0x02)",
-                            "Nordic UART Fallback" to "6E400001 / RX 6E400002 (NAV|...)"
-                        )
-                        specs.forEach { (label, value) ->
-                            Column {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = value,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(2.dp))
-                        }
-                    }
-                }
-            }
         }
     }
 }

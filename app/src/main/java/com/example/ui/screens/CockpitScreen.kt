@@ -32,8 +32,8 @@ import androidx.compose.material.icons.automirrored.rounded.DirectionsBike
 import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.BatteryChargingFull
-import androidx.compose.material.icons.rounded.BluetoothConnected
-import androidx.compose.material.icons.rounded.BluetoothSearching
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.DirectionsCar
@@ -85,13 +85,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.ble.BleConnectionState
+import com.example.esp32.Esp32ConnectionStatus
 import com.example.ble.RepiBandProtocol
 import com.example.navigation.DistanceFormatter
 import com.example.navigation.LatLngPoint
 import com.example.ui.RepiNavViewModel
 import com.example.ui.components.AddCustomHazardDialog
-import com.example.ui.components.BandOledPreview
 import com.example.ui.components.FullRouteMapDialog
 import com.example.ui.components.InteractiveRouteMap
 import com.example.ui.components.ManeuverGlyph
@@ -109,10 +108,9 @@ fun CockpitScreen(
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
 
-    val bleState by viewModel.bleState.collectAsStateWithLifecycle()
+    val esp32State by viewModel.esp32StreamState.collectAsStateWithLifecycle()
     val navState by viewModel.navState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-    val pulseEvent by viewModel.vibrationPulseEvent.collectAsStateWithLifecycle()
 
     val destQuery by viewModel.destinationQuery.collectAsStateWithLifecycle()
     val originQuery by viewModel.originQuery.collectAsStateWithLifecycle()
@@ -227,37 +225,38 @@ fun CockpitScreen(
                         )
                     }
 
-                    val connected = bleState as? BleConnectionState.Connected
+                    val espStreaming = esp32State.isStreaming
+                    val espReady = esp32State.status == Esp32ConnectionStatus.CONNECTED
                     Surface(
                         onClick = onNavigateToDevices,
                         shape = RoundedCornerShape(24.dp),
-                        color = if (connected != null) {
+                        color = if (espStreaming || espReady) {
                             MaterialTheme.colorScheme.secondaryContainer
                         } else {
                             MaterialTheme.colorScheme.surfaceVariant
                         },
                         border = BorderStroke(
                             1.dp,
-                            if (connected != null) {
+                            if (espStreaming || espReady) {
                                 MaterialTheme.colorScheme.secondary
                             } else {
                                 MaterialTheme.colorScheme.outline
                             }
                         ),
-                        modifier = Modifier.testTag("ble_status_pill")
+                        modifier = Modifier.testTag("esp32_status_pill")
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = if (connected != null) {
-                                    Icons.Rounded.BluetoothConnected
+                                imageVector = if (espStreaming || espReady) {
+                                    Icons.Rounded.CastConnected
                                 } else {
-                                    Icons.Rounded.BluetoothSearching
+                                    Icons.Rounded.Cast
                                 },
-                                contentDescription = "BLE link",
-                                tint = if (connected != null) {
+                                contentDescription = "ESP32 Live Map",
+                                tint = if (espStreaming || espReady) {
                                     MaterialTheme.colorScheme.secondary
                                 } else {
                                     MaterialTheme.colorScheme.primary
@@ -266,14 +265,13 @@ fun CockpitScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (connected != null) {
-                                    connected.batteryPercent?.let { "${connected.deviceName} · $it%" }
-                                        ?: connected.deviceName
-                                } else {
-                                    "Pair Band"
+                                text = when {
+                                    espStreaming -> "ESP32 LIVE"
+                                    espReady -> "ESP32 OK"
+                                    else -> "ESP32"
                                 },
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (connected != null) {
+                                color = if (espStreaming || espReady) {
                                     MaterialTheme.colorScheme.onSecondaryContainer
                                 } else {
                                     MaterialTheme.colorScheme.onSurface
@@ -284,16 +282,6 @@ fun CockpitScreen(
                         }
                     }
                 }
-            }
-
-            // 2. Live Repi Band AMOLED Wrist Preview
-            item {
-                BandOledPreview(
-                    navState = navState,
-                    bleState = bleState,
-                    vibrationPulseEvent = pulseEvent,
-                    useMetricUnits = prefs.useMetricUnits
-                )
             }
 
             // 2b. Live Road Speed Limit & Enforcement Camera Radar (OSM Overpass)
@@ -482,11 +470,11 @@ fun CockpitScreen(
                                     )
                                     Text(
                                         text = if (!prefs.voiceAlertsEnabled) {
-                                            "Voice alerts off"
+                                            "Đã tắt giọng đọc chỉ đường"
                                         } else if (watchAudioStatus.isBluetoothAudioConnected) {
-                                            "Voice: ${watchAudioStatus.deviceName ?: "Watch Speaker"}"
+                                            "Giọng đọc: ${watchAudioStatus.deviceName ?: "Loa Bluetooth"}"
                                         } else {
-                                            "Voice: Phone Speaker (pair watch Audio for speaker)"
+                                            "Giọng đọc: Loa điện thoại"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -982,7 +970,19 @@ fun CockpitScreen(
                                     )
                                 }
 
-                                if (navState.isSimulating) {
+                                if (navState.isRerouting) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.tertiaryContainer
+                                    ) {
+                                        Text(
+                                            text = "TÍNH LẠI",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                } else if (navState.isSimulating) {
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
                                         color = MaterialTheme.colorScheme.tertiaryContainer
@@ -1104,45 +1104,14 @@ fun CockpitScreen(
                                 }
                             }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = { viewModel.resendCurrentInstruction() },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("push_to_band_button")
-                                ) {
-                                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Push to Band")
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        viewModel.sendVibrationSignal(
-                                            navState.currentManeuver.defaultPattern
-                                        )
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("buzz_band_button")
-                                ) {
-                                    Icon(Icons.Rounded.Vibration, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Buzz Band")
-                                }
-                            }
                         }
                     }
                 }
 
-                // Upcoming Steps List (Tap any step to push directly to Repi Band)
+                // Upcoming Steps List
                 item {
                     Text(
-                        text = "Turn-by-Turn Steps (Tap to Push to Band)",
+                        text = "Các bước rẽ tiếp theo",
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.padding(top = 4.dp)
                     )
@@ -1163,7 +1132,6 @@ fun CockpitScreen(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { viewModel.sendStepPreviewToBand(step) }
                             .testTag("route_step_$idx")
                     ) {
                         Row(
@@ -1199,12 +1167,6 @@ fun CockpitScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = "Send step to Repi Band",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
                         }
                     }
                 }

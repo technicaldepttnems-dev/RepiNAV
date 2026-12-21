@@ -28,7 +28,14 @@ data class RepiUserPreferences(
     val speedZoneReminderSeconds: Int = 15, // 0 = announce once per zone
     val overSpeedRepeatSeconds: Int = 5,
     val vietmapRelayEnabled: Boolean = true,
-    val vietmapRelayVoiceEnabled: Boolean = true
+    val vietmapRelayVoiceEnabled: Boolean = true,
+    val esp32Host: String = "192.168.4.1",
+    val esp32Port: Int = 8080,
+    val esp32Landscape: Boolean = false,
+    val esp32Fps: Int = 2,
+    val esp32JpegQuality: Int = 65,
+    val esp32MapZoom: Int = 16,
+    val esp32WifiSsid: String = ""
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -49,6 +56,13 @@ class UserPreferencesRepository(private val context: Context) {
         val OVER_SPEED_REPEAT_SECONDS = intPreferencesKey("over_speed_repeat_seconds")
         val VIETMAP_RELAY_ENABLED = booleanPreferencesKey("vietmap_relay_enabled")
         val VIETMAP_RELAY_VOICE_ENABLED = booleanPreferencesKey("vietmap_relay_voice_enabled")
+        val ESP32_HOST = stringPreferencesKey("esp32_host")
+        val ESP32_PORT = intPreferencesKey("esp32_port")
+        val ESP32_LANDSCAPE = booleanPreferencesKey("esp32_landscape")
+        val ESP32_FPS = intPreferencesKey("esp32_fps")
+        val ESP32_JPEG_QUALITY = intPreferencesKey("esp32_jpeg_quality")
+        val ESP32_MAP_ZOOM = intPreferencesKey("esp32_map_zoom")
+        val ESP32_WIFI_SSID = stringPreferencesKey("esp32_wifi_ssid")
     }
 
     val preferencesFlow: Flow<RepiUserPreferences> = context.dataStore.data.map { prefs ->
@@ -67,7 +81,14 @@ class UserPreferencesRepository(private val context: Context) {
             speedZoneReminderSeconds = prefs[Keys.SPEED_ZONE_REMINDER_SECONDS] ?: 15,
             overSpeedRepeatSeconds = prefs[Keys.OVER_SPEED_REPEAT_SECONDS] ?: 5,
             vietmapRelayEnabled = prefs[Keys.VIETMAP_RELAY_ENABLED] ?: true,
-            vietmapRelayVoiceEnabled = prefs[Keys.VIETMAP_RELAY_VOICE_ENABLED] ?: true
+            vietmapRelayVoiceEnabled = prefs[Keys.VIETMAP_RELAY_VOICE_ENABLED] ?: true,
+            esp32Host = prefs[Keys.ESP32_HOST] ?: "192.168.4.1",
+            esp32Port = prefs[Keys.ESP32_PORT] ?: 8080,
+            esp32Landscape = prefs[Keys.ESP32_LANDSCAPE] ?: false,
+            esp32Fps = prefs[Keys.ESP32_FPS] ?: 2,
+            esp32JpegQuality = prefs[Keys.ESP32_JPEG_QUALITY] ?: 65,
+            esp32MapZoom = prefs[Keys.ESP32_MAP_ZOOM] ?: 16,
+            esp32WifiSsid = prefs[Keys.ESP32_WIFI_SSID] ?: ""
         )
     }
 
@@ -135,5 +156,33 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setVietmapRelayVoiceEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.VIETMAP_RELAY_VOICE_ENABLED] = enabled }
+    }
+
+    suspend fun setEsp32Host(host: String) {
+        context.dataStore.edit { it[Keys.ESP32_HOST] = host.trim() }
+    }
+
+    suspend fun setEsp32Port(port: Int) {
+        context.dataStore.edit { it[Keys.ESP32_PORT] = port.coerceIn(1, 65535) }
+    }
+
+    suspend fun setEsp32Landscape(landscape: Boolean) {
+        context.dataStore.edit { it[Keys.ESP32_LANDSCAPE] = landscape }
+    }
+
+    suspend fun setEsp32Fps(fps: Int) {
+        context.dataStore.edit { it[Keys.ESP32_FPS] = fps.coerceIn(1, 5) }
+    }
+
+    suspend fun setEsp32JpegQuality(quality: Int) {
+        context.dataStore.edit { it[Keys.ESP32_JPEG_QUALITY] = quality.coerceIn(35, 92) }
+    }
+
+    suspend fun setEsp32MapZoom(zoom: Int) {
+        context.dataStore.edit { it[Keys.ESP32_MAP_ZOOM] = zoom.coerceIn(11, 18) }
+    }
+
+    suspend fun setEsp32WifiSsid(ssid: String) {
+        context.dataStore.edit { it[Keys.ESP32_WIFI_SSID] = ssid.trim() }
     }
 }

@@ -144,4 +144,75 @@ class RepiProtocolAndNavigationTest {
         assertEquals(65, speed.currentSpeedKmh)
         assertEquals(50, speed.speedLimitKmh)
     }
+
+    @Test
+    fun esp32StreamConfig_andTileLayers_areValid() {
+        val portrait = com.example.esp32.Esp32StreamConfig(
+            host = " http://192.168.137.42:9090/frame ",
+            port = 8080,
+            landscape = false
+        )
+        assertEquals("192.168.137.42", portrait.normalizedHost())
+        assertEquals("http://192.168.137.42:8080/frame", portrait.frameUrl())
+        assertEquals("http://192.168.137.42:8080/ping", portrait.pingUrl())
+        assertEquals(240, portrait.frameWidth)
+        assertEquals(320, portrait.frameHeight)
+
+        val landscape = com.example.esp32.Esp32StreamConfig(
+            host = "  ",
+            port = 99999,
+            landscape = true
+        )
+        assertEquals("192.168.4.1", landscape.normalizedHost())
+        assertEquals(65535, landscape.safePort())
+        assertEquals(320, landscape.frameWidth)
+        assertEquals(240, landscape.frameHeight)
+
+        val satLayers = com.example.ui.components.TileLayer.activeLayersFor(
+            com.example.ui.components.MapTileStyle.SATELLITE
+        )
+        assertEquals(3, satLayers.size)
+        val stdLayers = com.example.ui.components.TileLayer.activeLayersFor(
+            com.example.ui.components.MapTileStyle.STANDARD
+        )
+        assertEquals(1, stdLayers.size)
+    }
+
+    @Test
+    fun routeGeometryUtils_computesOffRouteDistanceAccurately() {
+        val route = listOf(
+            LatLngPoint(10.7760, 106.7000),
+            LatLngPoint(10.7760, 106.7050),
+            LatLngPoint(10.7800, 106.7050)
+        )
+
+        // Point directly on first segment
+        val onRoute = LatLngPoint(10.7760, 106.7025)
+        assertTrue(com.example.navigation.RouteGeometryUtils.distancePointToPolylineMeters(onRoute, route) < 1.0)
+
+        // Point ~111m north of first segment -> should trigger off-route (> 45m)
+        val offRoute = LatLngPoint(10.7770, 106.7025)
+        val dist = com.example.navigation.RouteGeometryUtils.distancePointToPolylineMeters(offRoute, route)
+        assertTrue("Expected ~111m off-route, got $dist", dist in 105.0..118.0)
+
+        // Empty polyline returns 0
+        assertEquals(0.0, com.example.navigation.RouteGeometryUtils.distancePointToPolylineMeters(onRoute, emptyList()), 0.001)
+    }
+
+    @Test
+    fun esp32BleProvisioner_parsesStatusPayloads() {
+        val connected = com.example.esp32.Esp32BleProvisioner.parseStatusPayload("CONNECTED|192.168.43.25|8080")
+        assertEquals(com.example.esp32.Esp32WifiProvisionPhase.CONNECTED, connected.phase)
+        assertEquals("192.168.43.25", connected.ipAddress)
+        assertEquals(8080, connected.port)
+
+        val connecting = com.example.esp32.Esp32BleProvisioner.parseStatusPayload("CONNECTING|Redmi_Hotspot|8080")
+        assertEquals(com.example.esp32.Esp32WifiProvisionPhase.CONNECTING, connecting.phase)
+        assertEquals("Redmi_Hotspot", connecting.detail)
+        assertEquals(null, connecting.ipAddress)
+
+        val failed = com.example.esp32.Esp32BleProvisioner.parseStatusPayload("FAILED|WrongWifi|8081")
+        assertEquals(com.example.esp32.Esp32WifiProvisionPhase.FAILED, failed.phase)
+        assertEquals(8081, failed.port)
+    }
 }

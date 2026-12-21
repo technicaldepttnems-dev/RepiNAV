@@ -25,7 +25,7 @@ data class WatchAudioStatus(
     val hasMediaA2dp: Boolean = false,
     val hasCallSco: Boolean = false,
     val deviceName: String? = null,
-    val routeSummary: String = "Phone speaker (pair watch Bluetooth Audio for watch speaker)"
+    val routeSummary: String = "Loa điện thoại (kết nối loa Bluetooth để nghe rõ hơn)"
 )
 
 /**
@@ -111,13 +111,13 @@ class VoiceAlertManager(private val context: Context) {
         val connected = a2dpDevice != null || scoDevice != null
         val summary = when {
             a2dpDevice != null && scoDevice != null ->
-                "Watch Speaker: ${activeName ?: "Bluetooth"} (Media + Call Audio)"
+                "Loa Bluetooth: ${activeName ?: "Thiết bị ngoài"} (Nghe nhìn + Cuộc gọi)"
             a2dpDevice != null ->
-                "Watch Speaker: ${activeName ?: "Bluetooth"} (Media Audio)"
+                "Loa Bluetooth: ${activeName ?: "Thiết bị ngoài"} (Âm thanh nghe nhìn)"
             scoDevice != null ->
-                "Watch Speaker: ${activeName ?: "Bluetooth"} (Call Audio SCO)"
+                "Loa Bluetooth: ${activeName ?: "Thiết bị ngoài"} (Đàm thoại SCO)"
             else ->
-                "Phone Speaker (pair REPI Band Audio in Android Bluetooth to hear on watch)"
+                "Loa điện thoại (có thể kết nối loa/tai nghe Bluetooth)"
         }
 
         _audioStatus.value = WatchAudioStatus(
@@ -169,8 +169,16 @@ class VoiceAlertManager(private val context: Context) {
         speak(vi)
     }
 
+    fun speakRerouting() {
+        speak("Bạn đã đi lệch đường, đang tính lại lộ trình")
+    }
+
+    fun speakRouteUpdated() {
+        speak("Đã cập nhật tuyến đường mới")
+    }
+
     fun speakWatchSpeakerTest() {
-        val vi = "Kiểm tra loa đồng hồ RepiNav. Chú ý tốc độ tối đa 50 ki lô mét trên giờ."
+        val vi = "Kiểm tra âm thanh dẫn đường RepiNav. Chú ý tốc độ tối đa 50 ki lô mét trên giờ."
         speak(vi, force = true)
     }
 
