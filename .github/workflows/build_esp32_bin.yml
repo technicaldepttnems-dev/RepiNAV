@@ -1,0 +1,115 @@
+name: Build ESP32-CYD Firmware (.bin)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'esp32_cyd_repinav/**'
+      - '.github/workflows/build_esp32_bin.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-esp32:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install pyserial & esptool
+        run: pip install --quiet pyserial esptool
+
+      - name: Install Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 Core & Libraries
+        run: |
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@2.0.17
+          arduino-cli lib install "TFT_eSPI" "TJpg_Decoder"
+
+      - name: Configure TFT_eSPI for ESP32-2432S028 (CYD 2.8" ILI9341)
+        run: |
+          TFT_DIR="$HOME/Arduino/libraries/TFT_eSPI"
+          cat <<'EOF' > "$TFT_DIR/User_Setup.h"
+          #define USER_SETUP_INFO "RepiNav_ESP32_2432S028_CYD"
+          #define ILI9341_2_DRIVER
+          #define TFT_WIDTH  240
+          #define TFT_HEIGHT 320
+          #define TFT_MISO 12
+          #define TFT_MOSI 13
+          #define TFT_SCLK 14
+          #define TFT_CS   15
+          #define TFT_DC    2
+          #define TFT_RST  -1
+          #define TFT_BL   21
+          #define TFT_BACKLIGHT_ON HIGH
+          #define LOAD_GLCD
+          #define LOAD_FONT2
+          #define LOAD_FONT4
+          #define LOAD_FONT6
+          #define LOAD_FONT7
+          #define LOAD_FONT8
+          #define LOAD_GFXFF
+          #define SMOOTH_FONT
+          #define USE_HSPI_PORT
+          #define SPI_FREQUENCY  55000000
+          #define SPI_READ_FREQUENCY 20000000
+          #define SPI_TOUCH_FREQUENCY 2500000
+          EOF
+
+      - name: Compile ESP32-CYD sketch to .bin
+        run: |
+          mkdir -p build_esp32
+          arduino-cli compile \
+            --fqbn esp32:esp32:esp32:PartitionScheme=huge_app \
+            --output-dir build_esp32 \
+            esp32_cyd_repinav/esp32_cyd_repinav.ino
+          ls -lh build_esp32/
+
+      - name: Create single merged flashable .bin (offset 0x0)
+        run: |
+          esptool.py --chip esp32 merge_bin \
+            -o build_esp32/repinav_esp32_cyd_merged.bin \
+            --flash_mode dio \
+            --flash_freq 40m \
+            --flash_size 4MB \
+            0x1000 build_esp32/esp32_cyd_repinav.ino.bootloader.bin \
+            0x8000 build_esp32/esp32_cyd_repinav.ino.partitions.bin \
+            0x10000 build_esp32/esp32_cyd_repinav.ino.bin
+          ls -lh build_esp32/repinav_esp32_cyd_merged.bin
+
+      - name: Upload .bin artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: repinav-esp32-cyd-bin
+          path: |
+            build_esp32/esp32_cyd_repinav.ino.bin
+            build_esp32/esp32_cyd_repinav.ino.bootloader.bin
+            build_esp32/esp32_cyd_repinav.ino.partitions.bin
+            build_esp32/repinav_esp32_cyd_merged.bin
+
+      - name: Publish latest ESP32 .bin Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: esp32-cyd-latest
+          name: RepiNav ESP32-CYD Firmware (.bin)
+          body: |
+            Firmware mới nhất cho bo **ESP32-2432S028 (CYD 2.8" ILI9341)**:
+            - **repinav_esp32_cyd_merged.bin**: nạp thẳng từ địa chỉ `0x0` (dùng ESP Web Tool / Flash Download Tool).
+            - **esp32_cyd_repinav.ino.bin**: chỉ phần app, nạp từ `0x10000` (hoặc OTA).
+          files: |
+            build_esp32/repinav_esp32_cyd_merged.bin
+            build_esp32/esp32_cyd_repinav.ino.bin
+          make_latest: "true"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

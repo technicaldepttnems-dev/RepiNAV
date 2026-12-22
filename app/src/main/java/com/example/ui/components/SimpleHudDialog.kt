@@ -58,8 +58,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -557,20 +559,25 @@ private fun DrivingLaneScene(
     isLandscape: Boolean,
     modifier: Modifier = Modifier
 ) {
-    BoxWithConstraints(modifier = modifier) {
-        val laneColorPrimary = if (isOverSpeed) Color(0xFFFF3B5C) else DriveLaneBlue
-        val laneColorSecondary = if (isOverSpeed) Color(0xFFFF758F) else DriveLaneDeepBlue
+    val context = LocalContext.current
+    val scooterImageBitmap = remember(context) {
+        ScooterBitmapHelper.loadTransparentScooter(context, maxSampleSize = 2)?.asImageBitmap()
+    }
 
-        // Converging 3D-style perspective lane lines & animated speed streaks
+    BoxWithConstraints(modifier = modifier) {
+        val laneColorPrimary = if (isOverSpeed) Color(0xFFFF3B5C) else Color(0xFF0EA5E9)
+        val laneColorSecondary = if (isOverSpeed) Color(0xFFFF758F) else Color(0xFF38BDF8)
+
+        // Converging 3D-style perspective lane lines & animated speed streaks (100% uninterrupted)
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
 
             val horizonY = if (isLandscape) h * 0.34f else h * 0.42f
-            val bottomY = if (isLandscape) h * 0.90f else h * 0.80f
+            val bottomY = if (isLandscape) h * 0.90f else h * 0.84f
 
-            val topHalfSpread = if (isLandscape) w * 0.08f else w * 0.11f
-            val bottomHalfSpread = if (isLandscape) w * 0.25f else w * 0.34f
+            val topHalfSpread = if (isLandscape) w * 0.11f else w * 0.15f
+            val bottomHalfSpread = if (isLandscape) w * 0.31f else w * 0.42f
 
             val centerX = w / 2f
             val leftTop = Offset(centerX - topHalfSpread, horizonY)
@@ -580,27 +587,27 @@ private fun DrivingLaneScene(
 
             val leftBrush = Brush.linearGradient(
                 colors = listOf(
-                    laneColorPrimary.copy(alpha = 0f),
-                    laneColorPrimary.copy(alpha = 0.72f),
+                    laneColorPrimary.copy(alpha = 0.05f),
+                    laneColorPrimary.copy(alpha = 0.85f),
                     laneColorSecondary,
-                    laneColorPrimary.copy(alpha = 0f)
+                    laneColorPrimary.copy(alpha = 0.15f)
                 ),
                 start = leftTop,
                 end = leftBot
             )
             val rightBrush = Brush.linearGradient(
                 colors = listOf(
-                    laneColorPrimary.copy(alpha = 0f),
-                    laneColorPrimary.copy(alpha = 0.72f),
+                    laneColorPrimary.copy(alpha = 0.05f),
+                    laneColorPrimary.copy(alpha = 0.85f),
                     laneColorSecondary,
-                    laneColorPrimary.copy(alpha = 0f)
+                    laneColorPrimary.copy(alpha = 0.15f)
                 ),
                 start = rightTop,
                 end = rightBot
             )
 
             // Main bold lane rails
-            val railStroke = if (isLandscape) 6.dp.toPx() else 7.5.dp.toPx()
+            val railStroke = if (isLandscape) 6.dp.toPx() else 8.dp.toPx()
             drawLine(
                 brush = leftBrush,
                 start = leftTop,
@@ -616,23 +623,23 @@ private fun DrivingLaneScene(
                 cap = StrokeCap.Round
             )
 
-            // Subtle inner & outer parallel motion streaks gliding toward the driver
+            // Subtle inner parallel motion streaks gliding toward the driver
             val streakCount = if (isMoving) 3 else 2
-            val streakStroke = 1.8.dp.toPx()
+            val streakStroke = 2.dp.toPx()
             for (i in 0 until streakCount) {
                 val baseT = ((lanePhase + i.toFloat() / streakCount) % 1f)
-                val segLen = if (isMoving) 0.14f else 0.08f
+                val segLen = if (isMoving) 0.14f else 0.09f
                 val t0 = baseT.coerceIn(0f, 1f)
                 val t1 = (baseT + segLen).coerceAtMost(1f)
                 if (t1 - t0 < 0.02f) continue
 
-                val alpha = kotlin.math.sin(t0 * Math.PI).toFloat().coerceIn(0f, 0.75f)
-                val sColor = laneColorSecondary.copy(alpha = alpha * if (isMoving) 0.85f else 0.50f)
+                val alpha = kotlin.math.sin(t0 * Math.PI).toFloat().coerceIn(0f, 0.80f)
+                val sColor = laneColorSecondary.copy(alpha = alpha * if (isMoving) 0.90f else 0.55f)
 
-                // Left streak (slightly inside the left rail)
-                val lx0 = lerpF(leftTop.x + 12.dp.toPx(), leftBot.x + 26.dp.toPx(), t0)
+                // Left streak (just inside left rail)
+                val lx0 = lerpF(leftTop.x + 12.dp.toPx(), leftBot.x + 24.dp.toPx(), t0)
                 val ly0 = lerpF(horizonY, bottomY, t0)
-                val lx1 = lerpF(leftTop.x + 12.dp.toPx(), leftBot.x + 26.dp.toPx(), t1)
+                val lx1 = lerpF(leftTop.x + 12.dp.toPx(), leftBot.x + 24.dp.toPx(), t1)
                 val ly1 = lerpF(horizonY, bottomY, t1)
                 drawLine(
                     color = sColor,
@@ -646,11 +653,11 @@ private fun DrivingLaneScene(
                 val rt0 = ((lanePhase + 0.5f + i.toFloat() / streakCount) % 1f)
                 val rt1 = (rt0 + segLen).coerceAtMost(1f)
                 if (rt1 - rt0 >= 0.02f) {
-                    val rAlpha = kotlin.math.sin(rt0 * Math.PI).toFloat().coerceIn(0f, 0.75f)
-                    val rColor = laneColorSecondary.copy(alpha = rAlpha * if (isMoving) 0.85f else 0.50f)
-                    val rx0 = lerpF(rightTop.x - 12.dp.toPx(), rightBot.x - 26.dp.toPx(), rt0)
+                    val rAlpha = kotlin.math.sin(rt0 * Math.PI).toFloat().coerceIn(0f, 0.80f)
+                    val rColor = laneColorSecondary.copy(alpha = rAlpha * if (isMoving) 0.90f else 0.55f)
+                    val rx0 = lerpF(rightTop.x - 12.dp.toPx(), rightBot.x - 24.dp.toPx(), rt0)
                     val ry0 = lerpF(horizonY, bottomY, rt0)
-                    val rx1 = lerpF(rightTop.x - 12.dp.toPx(), rightBot.x - 26.dp.toPx(), rt1)
+                    val rx1 = lerpF(rightTop.x - 12.dp.toPx(), rightBot.x - 24.dp.toPx(), rt1)
                     val ry1 = lerpF(horizonY, bottomY, rt1)
                     drawLine(
                         color = rColor,
@@ -663,33 +670,43 @@ private fun DrivingLaneScene(
             }
         }
 
-        // Centered rear-view Honda Air Blade (AB) scooter standing on the perspective lane
+        // Centered transparent cutout rear-view Honda Air Blade (AB) scooter between the two blue lines
         val scooterSize = if (isLandscape) {
             minOf(maxHeight * 0.56f, 200.dp)
         } else {
-            minOf(maxWidth * 0.60f, 238.dp)
+            minOf(maxWidth * 0.56f, 228.dp)
         }
-        val bottomOffset = if (isLandscape) 14.dp else (maxHeight * 0.17f)
+        val bottomOffset = if (isLandscape) 14.dp else (maxHeight * 0.16f)
 
-        Image(
-            painter = painterResource(id = R.drawable.img_honda_ab_rear_1797945323350),
-            contentDescription = "Xe máy Honda Air Blade nhìn từ phía sau",
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .offset(y = -bottomOffset)
-                .size(scooterSize)
-                .aspectRatio(1f)
-                .graphicsLayer {
-                    // Subtle micro suspension bob when riding
-                    translationY = if (isMoving) {
-                        kotlin.math.sin(lanePhase * Math.PI * 2.0).toFloat() * 2.5f
-                    } else {
-                        0f
-                    }
+        val avatarModifier = Modifier
+            .align(Alignment.BottomCenter)
+            .offset(y = -bottomOffset)
+            .size(scooterSize)
+            .aspectRatio(1f)
+            .graphicsLayer {
+                translationY = if (isMoving) {
+                    kotlin.math.sin(lanePhase * Math.PI * 2.0).toFloat() * 2.5f
+                } else {
+                    0f
                 }
-                .testTag("simple_hud_honda_ab_avatar")
-        )
+            }
+            .testTag("simple_hud_honda_ab_avatar")
+
+        if (scooterImageBitmap != null) {
+            Image(
+                bitmap = scooterImageBitmap,
+                contentDescription = "Xe máy Honda Air Blade nhìn từ phía sau",
+                contentScale = ContentScale.Fit,
+                modifier = avatarModifier
+            )
+        } else {
+            Image(
+                painter = painterResource(id = R.drawable.img_honda_ab_rear_1797945323350),
+                contentDescription = "Xe máy Honda Air Blade nhìn từ phía sau",
+                contentScale = ContentScale.Fit,
+                modifier = avatarModifier
+            )
+        }
     }
 }
 

@@ -261,6 +261,11 @@ class Esp32LiveMapStreamer {
                 nav.currentInstruction.take(80),
                 Charsets.UTF_8.name()
             )
+            val roadText = (nav.speedLimitRoadName?.takeIf { it.isNotBlank() }
+                ?: nav.currentStreet).take(80)
+            val encodedRoad = URLEncoder.encode(roadText, Charsets.UTF_8.name())
+            val clockText = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                .format(java.util.Date())
             val request = Request.Builder()
                 .url(cfg.frameUrl())
                 .post(jpegBytes.toRequestBody(jpegMediaType))
@@ -269,6 +274,9 @@ class Esp32LiveMapStreamer {
                 .header("X-Nav-Speed", nav.currentSpeedKmh.toString())
                 .header("X-Nav-Limit", (nav.roadSpeedLimitKmh ?: 0).toString())
                 .header("X-Nav-Cam", (nav.nearestCameraDistanceMeters ?: -1).toString())
+                .header("X-Nav-Over", if (nav.isOverSpeedLimit) "1" else "0")
+                .header("X-Nav-Clock", clockText)
+                .header("X-Nav-Road", encodedRoad)
                 .header("X-Nav-Instruction", encodedInstruction)
                 .build()
             httpClient.newCall(request).execute().use { resp ->

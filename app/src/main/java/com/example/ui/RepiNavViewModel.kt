@@ -3,7 +3,6 @@ package com.example.ui
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -45,6 +44,7 @@ import com.example.service.RepiAppLifecycleBridge
 import com.example.service.VietmapBridge
 import com.example.service.VietmapRelayState
 import com.example.ui.components.MapTileStyle
+import com.example.ui.components.ScooterBitmapHelper
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -771,14 +771,10 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private val esp32VehicleBitmap: Bitmap? by lazy {
-        runCatching {
-            val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-            BitmapFactory.decodeResource(
-                getApplication<Application>().resources,
-                R.drawable.img_honda_ab_rear_1797945323350,
-                opts
-            )
-        }.getOrNull()
+        ScooterBitmapHelper.loadTransparentScooter(
+            context = getApplication(),
+            maxSampleSize = 4
+        )
     }
 
     fun startEsp32Streaming(hostOverride: String? = null, portOverride: Int? = null) {

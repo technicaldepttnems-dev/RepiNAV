@@ -416,14 +416,14 @@ object Esp32MapFrameRenderer {
                 canvas.drawText("CAM ${DistanceFormatter.format(camDist, useMetric)}", camRect.centerX(), 140f, camPaint)
             }
 
-            // Perspective lane lines
-            canvas.drawLine(90f, 160f, 28f, 272f, lanePaint)
-            canvas.drawLine(150f, 160f, 212f, 272f, lanePaint)
-            canvas.drawLine(98f, 174f, 82f, 206f, streakPaint)
-            canvas.drawLine(142f, 222f, 160f, 256f, streakPaint)
+            // Perspective lane lines (wide enough to stay 100% clear on both sides of the AB scooter)
+            canvas.drawLine(76f, 156f, 18f, 272f, lanePaint)
+            canvas.drawLine(164f, 156f, 222f, 272f, lanePaint)
+            canvas.drawLine(86f, 172f, 64f, 208f, streakPaint)
+            canvas.drawLine(154f, 220f, 178f, 258f, streakPaint)
 
-            // Honda Air Blade (AB) scooter rear-view
-            drawScooterAvatar(canvas, width / 2f, 224f, 104f, vehicleBitmap)
+            // Honda Air Blade (AB) scooter rear-view (transparent cutout)
+            drawScooterAvatar(canvas, width / 2f, 224f, 102f, vehicleBitmap)
 
             // Bottom road name (up to 2 lines)
             if (roadName.isNotEmpty()) {
@@ -494,10 +494,10 @@ object Esp32MapFrameRenderer {
             val limitOffset = (limitPaint.descent() + limitPaint.ascent()) / 2f
             canvas.drawText(limitText, circleCx, circleCy - limitOffset, limitPaint)
 
-            // Center-right: current speed + blue lane + Honda AB scooter
+            // Center-right: current speed + wide blue lanes + transparent Honda AB scooter
             val laneCx = 228f
-            canvas.drawLine(laneCx - 30f, 108f, laneCx - 74f, 200f, lanePaint)
-            canvas.drawLine(laneCx + 30f, 108f, laneCx + 74f, 200f, lanePaint)
+            canvas.drawLine(laneCx - 38f, 108f, laneCx - 86f, 200f, lanePaint)
+            canvas.drawLine(laneCx + 38f, 108f, laneCx + 86f, 200f, lanePaint)
 
             val speedStr = curSpeed.toString()
             val speedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
