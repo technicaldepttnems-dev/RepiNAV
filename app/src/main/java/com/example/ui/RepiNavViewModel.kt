@@ -2,9 +2,12 @@ package com.example.ui
 
 import android.app.Application
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.R
 import com.example.audio.VoiceAlertManager
 import com.example.audio.WatchAudioStatus
 import com.example.ble.AudioProfileControlState
@@ -31,6 +34,7 @@ import com.example.esp32.Esp32BleConnectionState
 import com.example.esp32.Esp32BleDevice
 import com.example.esp32.Esp32BleProvisioner
 import com.example.esp32.Esp32BleWifiStatus
+import com.example.esp32.Esp32DisplayMode
 import com.example.esp32.Esp32LiveMapStreamer
 import com.example.esp32.Esp32StreamConfig
 import com.example.esp32.Esp32StreamState
@@ -579,14 +583,22 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
         type: CustomHazardType,
         location: LatLngPoint,
         maxSpeedKmh: Int?,
-        note: String
+        note: String,
+        rangeStartSpeedKmh: Int? = null,
+        direction: com.example.data.TravelDirection = com.example.data.TravelDirection.BOTH,
+        headingDeg: Float? = null,
+        extraSigns: List<CustomHazardType> = emptyList()
     ) {
         viewModelScope.launch {
             customHazardRepo.addPin(
                 type = type,
                 location = location,
                 maxSpeedKmh = maxSpeedKmh,
-                note = note
+                note = note,
+                rangeStartSpeedKmh = rangeStartSpeedKmh,
+                direction = direction,
+                headingDeg = headingDeg,
+                extraSigns = extraSigns
             )
         }
     }
@@ -728,6 +740,10 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { prefsRepo.setEsp32MapZoom(zoom) }
     }
 
+    fun setEsp32DisplayMode(mode: Esp32DisplayMode) {
+        viewModelScope.launch { prefsRepo.setEsp32DisplayMode(mode.id) }
+    }
+
     private fun currentEsp32Config(): Esp32StreamConfig {
         val prefs = preferences.value
         return Esp32StreamConfig(
@@ -736,7 +752,8 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
             landscape = prefs.esp32Landscape,
             fps = prefs.esp32Fps,
             jpegQuality = prefs.esp32JpegQuality,
-            zoom = prefs.esp32MapZoom
+            zoom = prefs.esp32MapZoom,
+            displayMode = Esp32DisplayMode.fromId(prefs.esp32DisplayMode)
         )
     }
 
@@ -751,6 +768,17 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
             if (portOverride != null) prefsRepo.setEsp32Port(portOverride)
             esp32Streamer.testConnection(cfg)
         }
+    }
+
+    private val esp32VehicleBitmap: Bitmap? by lazy {
+        runCatching {
+            val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+            BitmapFactory.decodeResource(
+                getApplication<Application>().resources,
+                R.drawable.img_honda_ab_rear_1797945323350,
+                opts
+            )
+        }.getOrNull()
     }
 
     fun startEsp32Streaming(hostOverride: String? = null, portOverride: Int? = null) {
@@ -774,7 +802,8 @@ class RepiNavViewModel(application: Application) : AndroidViewModel(application)
                 configProvider = { currentEsp32Config() },
                 navStateProvider = { navState.value },
                 mapStyleProvider = { MapTileStyle.fromId(preferences.value.mapTileStyle) },
-                useMetricProvider = { preferences.value.useMetricUnits }
+                useMetricProvider = { preferences.value.useMetricUnits },
+                vehicleBitmapProvider = { esp32VehicleBitmap }
             )
         }
     }

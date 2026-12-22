@@ -527,35 +527,96 @@ fun InteractiveRouteMap(
                 )
             }
 
-            // Speed limit road-sign badges along the route (white circle + red rim + bold speed number)
+            // Speed limit road-sign badges along the route (white/red circle or range pill, plus end-limit slash)
             val signRadiusPx = 15.dp.toPx()
-            signTextPaint.textSize = 11.dp.toPx()
             speedSigns.forEach { sign ->
                 val scr = toScreen(sign.location)
                 if (scr.x in -40f..(w + 40f) && scr.y in -40f..(h + 40f)) {
-                    if (customHazardIds.contains(sign.id)) {
-                        drawCircle(
-                            color = Color(0xFF00E5FF),
-                            radius = signRadiusPx + 3.dp.toPx(),
-                            center = scr,
+                    val label = sign.displayLabel?.takeIf { it.isNotBlank() } ?: sign.maxSpeedKmh.toString()
+                    val isRange = label.contains("-")
+                    val isCustom = customHazardIds.contains(sign.id)
+
+                    if (isRange) {
+                        val pillW = 46.dp.toPx()
+                        val pillH = 24.dp.toPx()
+                        if (isCustom) {
+                            drawRoundRect(
+                                color = Color(0xFF00E5FF),
+                                topLeft = Offset(scr.x - pillW / 2f - 2.dp.toPx(), scr.y - pillH / 2f - 2.dp.toPx()),
+                                size = Size(pillW + 4.dp.toPx(), pillH + 4.dp.toPx()),
+                                cornerRadius = CornerRadius(pillH / 2f + 2.dp.toPx()),
+                                style = Stroke(width = 2.dp.toPx())
+                            )
+                        }
+                        drawRoundRect(
+                            color = Color(0xFFDC2626),
+                            topLeft = Offset(scr.x - pillW / 2f, scr.y - pillH / 2f),
+                            size = Size(pillW, pillH),
+                            cornerRadius = CornerRadius(pillH / 2f)
+                        )
+                        drawRoundRect(
+                            color = Color.White,
+                            topLeft = Offset(scr.x - pillW / 2f, scr.y - pillH / 2f),
+                            size = Size(pillW, pillH),
+                            cornerRadius = CornerRadius(pillH / 2f),
                             style = Stroke(width = 2.dp.toPx())
                         )
+                        signTextPaint.color = android.graphics.Color.WHITE
+                        signTextPaint.textSize = 10.dp.toPx()
+                        val textBaseline = scr.y - ((signTextPaint.descent() + signTextPaint.ascent()) / 2f)
+                        drawContext.canvas.nativeCanvas.drawText(label, scr.x, textBaseline, signTextPaint)
+                    } else if (sign.isEndLimit) {
+                        if (isCustom) {
+                            drawCircle(
+                                color = Color(0xFF22C55E),
+                                radius = signRadiusPx + 3.dp.toPx(),
+                                center = scr,
+                                style = Stroke(width = 2.dp.toPx())
+                            )
+                        }
+                        drawCircle(color = Color.White, radius = signRadiusPx, center = scr)
+                        drawCircle(
+                            color = Color(0xFF475569),
+                            radius = signRadiusPx - 1.5f,
+                            center = scr,
+                            style = Stroke(width = 2.6.dp.toPx())
+                        )
+                        drawLine(
+                            color = Color(0xFF64748B),
+                            start = Offset(scr.x - signRadiusPx * 0.65f, scr.y + signRadiusPx * 0.65f),
+                            end = Offset(scr.x + signRadiusPx * 0.65f, scr.y - signRadiusPx * 0.65f),
+                            strokeWidth = 2.8.dp.toPx()
+                        )
+                        signTextPaint.color = android.graphics.Color.parseColor("#1E293B")
+                        signTextPaint.textSize = 8.5.dp.toPx()
+                        val textBaseline = scr.y - ((signTextPaint.descent() + signTextPaint.ascent()) / 2f)
+                        drawContext.canvas.nativeCanvas.drawText("HẾT", scr.x, textBaseline, signTextPaint)
+                    } else {
+                        if (isCustom) {
+                            drawCircle(
+                                color = Color(0xFF00E5FF),
+                                radius = signRadiusPx + 3.dp.toPx(),
+                                center = scr,
+                                style = Stroke(width = 2.dp.toPx())
+                            )
+                        }
+                        drawCircle(color = Color(0x40000000), radius = signRadiusPx + 2f, center = Offset(scr.x, scr.y + 2f))
+                        drawCircle(
+                            color = if (isCustom) Color(0xFFDC2626) else Color.White,
+                            radius = signRadiusPx,
+                            center = scr
+                        )
+                        drawCircle(
+                            color = if (isCustom) Color.White else Color(0xFFD32F2F),
+                            radius = signRadiusPx - 1.5f,
+                            center = scr,
+                            style = Stroke(width = if (isCustom) 2.2.dp.toPx() else 3.2.dp.toPx())
+                        )
+                        signTextPaint.color = if (isCustom) android.graphics.Color.WHITE else android.graphics.Color.BLACK
+                        signTextPaint.textSize = 11.dp.toPx()
+                        val textBaseline = scr.y - ((signTextPaint.descent() + signTextPaint.ascent()) / 2f)
+                        drawContext.canvas.nativeCanvas.drawText(label, scr.x, textBaseline, signTextPaint)
                     }
-                    drawCircle(color = Color(0x40000000), radius = signRadiusPx + 2f, center = Offset(scr.x, scr.y + 2f))
-                    drawCircle(color = Color.White, radius = signRadiusPx, center = scr)
-                    drawCircle(
-                        color = Color(0xFFD32F2F),
-                        radius = signRadiusPx - 1.5f,
-                        center = scr,
-                        style = Stroke(width = 3.2.dp.toPx())
-                    )
-                    val textBaseline = scr.y - ((signTextPaint.descent() + signTextPaint.ascent()) / 2f)
-                    drawContext.canvas.nativeCanvas.drawText(
-                        sign.maxSpeedKmh.toString(),
-                        scr.x,
-                        textBaseline,
-                        signTextPaint
-                    )
                 }
             }
 

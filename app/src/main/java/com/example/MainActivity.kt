@@ -182,7 +182,8 @@ private fun RepiNavAppShell(viewModel: RepiNavViewModel) {
                     composable(RepiRoute.Cockpit.route) {
                         CockpitScreen(
                             viewModel = viewModel,
-                            onNavigateToDevices = { navigateTo(RepiRoute.Devices.route) }
+                            onNavigateToDevices = { navigateTo(RepiRoute.Devices.route) },
+                            onNavigateToSettings = { navigateTo(RepiRoute.Settings.route) }
                         )
                     }
                     composable(RepiRoute.Devices.route) {

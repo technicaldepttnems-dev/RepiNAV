@@ -23,13 +23,25 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
+enum class Esp32DisplayMode(val id: String, val labelVi: String) {
+    MAP("map", "Bản đồ Live"),
+    SIMPLE_HUD("simple_hud", "HUD Đơn giản");
+
+    companion object {
+        fun fromId(id: String?): Esp32DisplayMode {
+            return entries.firstOrNull { it.id == id } ?: MAP
+        }
+    }
+}
+
 data class Esp32StreamConfig(
     val host: String = "192.168.4.1",
     val port: Int = 8080,
     val landscape: Boolean = false,
     val fps: Int = 2,
     val jpegQuality: Int = 65,
-    val zoom: Int = 16
+    val zoom: Int = 16,
+    val displayMode: Esp32DisplayMode = Esp32DisplayMode.MAP
 ) {
     val frameWidth: Int get() = if (landscape) 320 else 240
     val frameHeight: Int get() = if (landscape) 240 else 320
@@ -147,7 +159,8 @@ class Esp32LiveMapStreamer {
         configProvider: () -> Esp32StreamConfig,
         navStateProvider: () -> NavigationUiState,
         mapStyleProvider: () -> MapTileStyle,
-        useMetricProvider: () -> Boolean
+        useMetricProvider: () -> Boolean,
+        vehicleBitmapProvider: (() -> Bitmap?)? = null
     ) {
         if (streamJob?.isActive == true) return
         _state.update {
@@ -161,12 +174,15 @@ class Esp32LiveMapStreamer {
 
         streamJob = streamScope.launch(Dispatchers.Default) {
             var consecutiveErrors = 0
+            var flashPhase = false
             while (isActive) {
                 val frameStart = System.currentTimeMillis()
                 val cfg = configProvider()
                 val nav = navStateProvider()
                 val style = mapStyleProvider()
                 val metric = useMetricProvider()
+                val vehicleBmp = vehicleBitmapProvider?.invoke()
+                flashPhase = if (nav.isOverSpeedLimit) !flashPhase else false
 
                 val rendered = try {
                     Esp32MapFrameRenderer.render(
@@ -176,7 +192,10 @@ class Esp32LiveMapStreamer {
                         height = cfg.frameHeight,
                         zoom = cfg.zoom,
                         useMetric = metric,
-                        jpegQuality = cfg.jpegQuality
+                        jpegQuality = cfg.jpegQuality,
+                        displayMode = cfg.displayMode,
+                        flashPhase = flashPhase,
+                        vehicleBitmap = vehicleBmp
                     )
                 } catch (e: Throwable) {
                     _state.update {
@@ -222,7 +241,8 @@ class Esp32LiveMapStreamer {
                     }
                 }
 
-                val minFrameIntervalMs = (1000L / cfg.fps.coerceIn(1, 5)).coerceAtLeast(200L)
+                val targetFps = if (nav.isOverSpeedLimit) maxOf(cfg.fps, 3) else cfg.fps
+                val minFrameIntervalMs = (1000L / targetFps.coerceIn(1, 5)).coerceAtLeast(200L)
                 val elapsed = System.currentTimeMillis() - frameStart
                 val backoffMs = if (consecutiveErrors >= 3) 1200L else (minFrameIntervalMs - elapsed).coerceAtLeast(40L)
                 delay(backoffMs)

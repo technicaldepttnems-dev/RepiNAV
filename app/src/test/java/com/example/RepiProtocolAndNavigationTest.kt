@@ -215,4 +215,83 @@ class RepiProtocolAndNavigationTest {
         assertEquals(com.example.esp32.Esp32WifiProvisionPhase.FAILED, failed.phase)
         assertEquals(8081, failed.port)
     }
+
+    @Test
+    fun esp32DisplayMode_fromId_mapsCorrectly() {
+        assertEquals(
+            com.example.esp32.Esp32DisplayMode.MAP,
+            com.example.esp32.Esp32DisplayMode.fromId("map")
+        )
+        assertEquals(
+            com.example.esp32.Esp32DisplayMode.SIMPLE_HUD,
+            com.example.esp32.Esp32DisplayMode.fromId("simple_hud")
+        )
+        assertEquals(
+            com.example.esp32.Esp32DisplayMode.MAP,
+            com.example.esp32.Esp32DisplayMode.fromId(null)
+        )
+    }
+
+    @Test
+    fun customHazardPin_supportsRangesDirectionsAndEndLimit() {
+        // 40-40 speed zone with extra speed camera
+        val pin4040 = com.example.data.CustomHazardPin(
+            id = -1L,
+            type = com.example.data.CustomHazardType.SPEED_LIMIT_SIGN,
+            lat = 10.77,
+            lng = 106.70,
+            maxSpeedKmh = 40,
+            rangeStartSpeedKmh = 40,
+            direction = com.example.data.TravelDirection.OUTBOUND,
+            headingDeg = 90f,
+            extraSigns = listOf(com.example.data.CustomHazardType.SPEED_CAMERA),
+            note = "Cầu Sài Gòn"
+        )
+        assertEquals("40-40", pin4040.speedDisplayLabel)
+        assertEquals(40, pin4040.effectiveLimitKmh)
+        assertTrue(pin4040.hasCamera)
+        assertTrue(pin4040.toTrafficCameraHazard() != null)
+        assertEquals("40-40", pin4040.toRouteSpeedSign()?.displayLabel)
+        assertEquals("Chiều đi", pin4040.toRouteSpeedSign()?.directionLabel)
+
+        // 40-60 speed band
+        val pin4060 = pin4040.copy(maxSpeedKmh = 60, rangeStartSpeedKmh = 40)
+        assertEquals("40-60", pin4060.speedDisplayLabel)
+        assertEquals(60, pin4060.effectiveLimitKmh)
+
+        // End of speed limit sign
+        val endPin = com.example.data.CustomHazardPin(
+            id = -2L,
+            type = com.example.data.CustomHazardType.END_SPEED_LIMIT,
+            lat = 10.78,
+            lng = 106.71,
+            direction = com.example.data.TravelDirection.RETURN,
+            headingDeg = 270f
+        )
+        assertEquals("HẾT", endPin.speedDisplayLabel)
+        assertTrue(endPin.hasEndSpeedLimit)
+        assertTrue(endPin.toRouteSpeedSign()?.isEndLimit == true)
+
+        // Direction matcher: outbound 90° matches 120° (diff 30°), rejects opposite 270° (diff 180°)
+        assertTrue(
+            com.example.data.TravelDirectionMatcher.matches(
+                com.example.data.TravelDirection.OUTBOUND, 90f, 120f
+            )
+        )
+        assertTrue(
+            !com.example.data.TravelDirectionMatcher.matches(
+                com.example.data.TravelDirection.OUTBOUND, 90f, 270f
+            )
+        )
+        assertTrue(
+            com.example.data.TravelDirectionMatcher.matches(
+                com.example.data.TravelDirection.BOTH, 90f, 270f
+            )
+        )
+        assertTrue(
+            com.example.data.TravelDirectionMatcher.matches(
+                com.example.data.TravelDirection.RETURN, 270f, null
+            )
+        )
+    }
 }

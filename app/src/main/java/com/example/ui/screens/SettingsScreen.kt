@@ -52,8 +52,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.CustomHazardType
+import com.example.data.TravelDirection
 import com.example.service.VietmapBridge
 import com.example.ui.RepiNavViewModel
+import com.example.ui.components.displayIcon
+import com.example.ui.components.displayTint
 
 @Composable
 fun SettingsScreen(
@@ -537,33 +540,33 @@ fun SettingsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    val icon = when (pin.type) {
-                                        CustomHazardType.SPEED_CAMERA -> Icons.Rounded.CameraAlt
-                                        CustomHazardType.RED_LIGHT_CAMERA -> Icons.Rounded.Traffic
-                                        CustomHazardType.SPEED_LIMIT_SIGN -> Icons.Rounded.Speed
-                                    }
-                                    val tint = when (pin.type) {
-                                        CustomHazardType.SPEED_CAMERA -> Color(0xFFE65100)
-                                        CustomHazardType.RED_LIGHT_CAMERA -> Color(0xFFD32F2F)
-                                        CustomHazardType.SPEED_LIMIT_SIGN -> Color(0xFFD32F2F)
-                                    }
+                                    val icon = pin.type.displayIcon()
+                                    val tint = pin.type.displayTint()
                                     Icon(
                                         imageVector = icon,
-                                        contentDescription = null,
+                                        contentDescription = pin.type.labelVi,
                                         tint = tint,
                                         modifier = Modifier.size(22.dp)
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
-                                        val title = pin.type.labelVi +
-                                            (pin.maxSpeedKmh?.let { " • $it km/h" } ?: "")
+                                        val speedPart = pin.speedDisplayLabel?.let { lbl ->
+                                            if (lbl == "HẾT") "" else " • $lbl km/h"
+                                        } ?: ""
+                                        val dirPart = if (pin.direction != TravelDirection.BOTH) {
+                                            " • ${pin.direction.shortLabel}"
+                                        } else ""
+                                        val title = pin.type.labelVi + speedPart + dirPart
                                         Text(
                                             text = title,
                                             style = MaterialTheme.typography.bodyLarge,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        val extrasText = if (pin.extraSigns.isNotEmpty()) {
+                                            "Kèm: ${pin.extraSigns.joinToString(", ") { it.shortLabel }} • "
+                                        } else ""
                                         Text(
-                                            text = pin.note.ifBlank {
+                                            text = extrasText + pin.note.ifBlank {
                                                 String.format("%.5f, %.5f", pin.lat, pin.lng)
                                             },
                                             style = MaterialTheme.typography.labelSmall,

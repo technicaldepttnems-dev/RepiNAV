@@ -65,6 +65,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.esp32.Esp32ConnectionStatus
+import com.example.esp32.Esp32DisplayMode
 import com.example.service.RepiNavigationService
 import com.example.ui.RepiNavViewModel
 
@@ -304,6 +305,29 @@ fun Esp32StreamCard(
                 )
             }
 
+            // Display Mode Chips (Map vs Simple Red-Circle Speed HUD)
+            val currentMode = Esp32DisplayMode.fromId(prefs.esp32DisplayMode)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Chế độ hiển thị",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Esp32DisplayMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = currentMode == mode,
+                            onClick = { viewModel.setEsp32DisplayMode(mode) },
+                            label = { Text(mode.labelVi) },
+                            modifier = Modifier.testTag("esp32_mode_${mode.id}_chip")
+                        )
+                    }
+                }
+            }
+
             // Orientation Chips
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
@@ -330,7 +354,7 @@ fun Esp32StreamCard(
                 }
             }
 
-            // FPS & Zoom Chips
+            // FPS & Zoom Chips (hide zoom in Simple HUD mode)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -352,20 +376,22 @@ fun Esp32StreamCard(
                         }
                     }
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Mức thu phóng",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(15, 16, 17).forEach { z ->
-                            FilterChip(
-                                selected = prefs.esp32MapZoom == z,
-                                onClick = { viewModel.setEsp32MapZoom(z) },
-                                label = { Text("z$z") },
-                                modifier = Modifier.testTag("esp32_zoom_${z}_chip")
-                            )
+                if (currentMode == Esp32DisplayMode.MAP) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Mức thu phóng",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(15, 16, 17).forEach { z ->
+                                FilterChip(
+                                    selected = prefs.esp32MapZoom == z,
+                                    onClick = { viewModel.setEsp32MapZoom(z) },
+                                    label = { Text("z$z") },
+                                    modifier = Modifier.testTag("esp32_zoom_${z}_chip")
+                                )
+                            }
                         }
                     }
                 }

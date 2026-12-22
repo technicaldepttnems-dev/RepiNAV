@@ -59,7 +59,10 @@ data class RouteSpeedSign(
     val location: LatLngPoint,
     val maxSpeedKmh: Int,
     val roadName: String,
-    val isExplicitSignNode: Boolean = false
+    val isExplicitSignNode: Boolean = false,
+    val displayLabel: String? = null,
+    val isEndLimit: Boolean = false,
+    val directionLabel: String? = null
 )
 
 data class RouteHazardPack(

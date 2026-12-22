@@ -177,6 +177,27 @@ class VoiceAlertManager(private val context: Context) {
         speak("Đã cập nhật tuyến đường mới")
     }
 
+    fun speakEndSpeedLimit(isUrbanEnd: Boolean = false) {
+        val vi = if (isUrbanEnd) "Hết khu dân cư, hết giới hạn tốc độ trước đó" else "Hết giới hạn tốc độ"
+        speak(vi)
+    }
+
+    fun speakCustomSpeedZone(rangeLabel: String?, limitKmh: Int, roadName: String?, extraLabels: List<String>) {
+        val cleanRoad = roadName?.takeIf { it.isNotBlank() }?.let { " trên $it" } ?: ""
+        val extraText = if (extraLabels.isNotEmpty()) ", có ${extraLabels.joinToString(", ")}" else ""
+        val speedPart = if (!rangeLabel.isNullOrBlank() && rangeLabel.contains("-")) {
+            val parts = rangeLabel.split("-")
+            if (parts.size == 2 && parts[0] == parts[1]) {
+                "đoạn giới hạn $limitKmh ki lô mét trên giờ"
+            } else {
+                "đoạn tốc độ từ ${parts[0]} đến ${parts[1]} ki lô mét trên giờ"
+            }
+        } else {
+            "giới hạn tốc độ tối đa $limitKmh ki lô mét trên giờ"
+        }
+        speak("Vào $speedPart$cleanRoad$extraText")
+    }
+
     fun speakWatchSpeakerTest() {
         val vi = "Kiểm tra âm thanh dẫn đường RepiNav. Chú ý tốc độ tối đa 50 ki lô mét trên giờ."
         speak(vi, force = true)

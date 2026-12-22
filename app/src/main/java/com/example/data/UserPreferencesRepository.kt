@@ -35,7 +35,8 @@ data class RepiUserPreferences(
     val esp32Fps: Int = 2,
     val esp32JpegQuality: Int = 65,
     val esp32MapZoom: Int = 16,
-    val esp32WifiSsid: String = ""
+    val esp32WifiSsid: String = "",
+    val esp32DisplayMode: String = "map" // "map", "simple_hud"
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -63,6 +64,7 @@ class UserPreferencesRepository(private val context: Context) {
         val ESP32_JPEG_QUALITY = intPreferencesKey("esp32_jpeg_quality")
         val ESP32_MAP_ZOOM = intPreferencesKey("esp32_map_zoom")
         val ESP32_WIFI_SSID = stringPreferencesKey("esp32_wifi_ssid")
+        val ESP32_DISPLAY_MODE = stringPreferencesKey("esp32_display_mode")
     }
 
     val preferencesFlow: Flow<RepiUserPreferences> = context.dataStore.data.map { prefs ->
@@ -88,7 +90,8 @@ class UserPreferencesRepository(private val context: Context) {
             esp32Fps = prefs[Keys.ESP32_FPS] ?: 2,
             esp32JpegQuality = prefs[Keys.ESP32_JPEG_QUALITY] ?: 65,
             esp32MapZoom = prefs[Keys.ESP32_MAP_ZOOM] ?: 16,
-            esp32WifiSsid = prefs[Keys.ESP32_WIFI_SSID] ?: ""
+            esp32WifiSsid = prefs[Keys.ESP32_WIFI_SSID] ?: "",
+            esp32DisplayMode = prefs[Keys.ESP32_DISPLAY_MODE] ?: "map"
         )
     }
 
@@ -184,5 +187,9 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setEsp32WifiSsid(ssid: String) {
         context.dataStore.edit { it[Keys.ESP32_WIFI_SSID] = ssid.trim() }
+    }
+
+    suspend fun setEsp32DisplayMode(mode: String) {
+        context.dataStore.edit { it[Keys.ESP32_DISPLAY_MODE] = mode }
     }
 }

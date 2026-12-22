@@ -8,8 +8,13 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.example.ble.RepiBandProtocol
 import com.example.navigation.DistanceFormatter
 import com.example.navigation.LatLngPoint
@@ -61,10 +66,24 @@ object Esp32MapFrameRenderer {
         height: Int,
         zoom: Int,
         useMetric: Boolean,
-        jpegQuality: Int
+        jpegQuality: Int,
+        displayMode: Esp32DisplayMode = Esp32DisplayMode.MAP,
+        flashPhase: Boolean = false,
+        vehicleBitmap: Bitmap? = null
     ): RenderedEsp32Frame {
         val safeW = width.coerceIn(160, 480)
         val safeH = height.coerceIn(160, 480)
+        if (displayMode == Esp32DisplayMode.SIMPLE_HUD) {
+            return renderSimpleHud(
+                navState = navState,
+                width = safeW,
+                height = safeH,
+                useMetric = useMetric,
+                jpegQuality = jpegQuality,
+                flashPhase = flashPhase,
+                vehicleBitmap = vehicleBitmap
+            )
+        }
         val tileZoom = zoom.coerceIn(11, 18)
         val center = navState.currentLocation
             ?: navState.activeRoute?.geometry?.firstOrNull()
@@ -236,6 +255,11 @@ object Esp32MapFrameRenderer {
             useMetric = useMetric
         )
 
+        // Flashing neon-red frame border around entire map when overspeeding
+        if (navState.isOverSpeedLimit) {
+            drawNeonBorder(canvas, safeW, safeH, flashPhase, strongGlow = false)
+        }
+
         val baos = ByteArrayOutputStream(24_000)
         val quality = jpegQuality.coerceIn(35, 92)
         bitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
@@ -243,6 +267,373 @@ object Esp32MapFrameRenderer {
             bitmap = bitmap,
             jpegBytes = baos.toByteArray()
         )
+    }
+
+    /**
+     * Clean light driving mode matching the phone driving HUD:
+     * crisp white background, huge solid-RED circle with oversized bold WHITE max speed text,
+     * big dark current speed readout, blue perspective lane lines, Honda Air Blade (AB) rear view,
+     * optional camera warning chip, and road name at bottom.
+     */
+    private fun renderSimpleHud(
+        navState: NavigationUiState,
+        width: Int,
+        height: Int,
+        useMetric: Boolean,
+        jpegQuality: Int,
+        flashPhase: Boolean = false,
+        vehicleBitmap: Bitmap? = null
+    ): RenderedEsp32Frame {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val isOver = navState.isOverSpeedLimit
+        val landscape = width > height
+
+        // Pure crisp white driving background; flashes soft crimson tint + neon border when overspeeding
+        canvas.drawColor(if (isOver && flashPhase) Color.parseColor("#FFE4E6") else Color.WHITE)
+
+        val timeText = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+        val speedUnit = if (useMetric) "km/h" else "mph"
+        val curSpeed = if (useMetric) {
+            navState.currentSpeedKmh
+        } else {
+            (navState.currentSpeedKmh * 0.621371).toInt()
+        }
+        val limitVal = navState.roadSpeedLimitKmh?.let { raw ->
+            if (useMetric) raw else (raw * 0.621371).toInt()
+        }
+        val limitText = when {
+            !navState.activeSpeedRangeLabel.isNullOrBlank() -> navState.activeSpeedRangeLabel
+            limitVal != null -> limitVal.toString()
+            else -> "--"
+        }
+        val roadName = (navState.speedLimitRoadName?.takeIf { it.isNotBlank() }
+            ?: navState.currentStreet.takeIf { it.isNotBlank() }
+            ?: "").trim()
+        val camDist = navState.nearestCameraDistanceMeters
+        val showCam = camDist != null && camDist <= 1000
+        val endedText = navState.recentlyEndedLimitText
+
+        val brandColor = Color.parseColor("#008A52")
+        val redFillColor = if (isOver && flashPhase) Color.parseColor("#FF1744") else Color.parseColor("#DC2626")
+        val inkColor = if (isOver) Color.parseColor("#FF1744") else Color.parseColor("#111827")
+        val slateColor = if (isOver) Color.parseColor("#DC2626") else Color.parseColor("#475569")
+        val laneColor = if (isOver) Color.parseColor("#FF3B5C") else Color.parseColor("#38BDF8")
+
+        // Draw perspective sky-blue road lanes first (behind scooter & badges)
+        val lanePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = laneColor
+            strokeWidth = 5f
+            strokeCap = Paint.Cap.ROUND
+            style = Paint.Style.STROKE
+        }
+        val streakPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = laneColor
+            alpha = 140
+            strokeWidth = 2f
+            strokeCap = Paint.Cap.ROUND
+            style = Paint.Style.STROKE
+        }
+
+        if (!landscape) {
+            // Portrait 240x320 layout
+            // Brand + clock top row
+            val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isOver) Color.parseColor("#FF1744") else brandColor
+                textAlign = Paint.Align.CENTER
+                textSize = 15f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val topHeader = when {
+                isOver -> "QUÁ TỐC ĐỘ!  $timeText"
+                !endedText.isNullOrBlank() -> "HẾT GIỚI HẠN  $timeText"
+                else -> "REPINAV  •  $timeText"
+            }
+            if (!isOver && !endedText.isNullOrBlank()) headerPaint.color = Color.parseColor("#16A34A")
+            canvas.drawText(topHeader, width / 2f, 22f, headerPaint)
+
+            // Top-left: EXTRA-LARGE solid RED speed-limit circle with oversized bold WHITE text
+            val circleRadius = 46f
+            val circleCx = 56f
+            val circleCy = 84f
+            if (isOver && flashPhase) {
+                val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(105, 255, 23, 68)
+                }
+                canvas.drawCircle(circleCx, circleCy, circleRadius + 7f, glowPaint)
+            }
+            canvas.drawCircle(circleCx, circleCy, circleRadius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = redFillColor
+            })
+            canvas.drawCircle(circleCx, circleCy, circleRadius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 3f
+                color = Color.WHITE
+            })
+            val limitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textAlign = Paint.Align.CENTER
+                textSize = when {
+                    limitText.length >= 6 -> 24f
+                    limitText.length >= 5 -> 28f
+                    limitText.length >= 3 -> 38f
+                    else -> 48f
+                }
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val limitOffset = (limitPaint.descent() + limitPaint.ascent()) / 2f
+            canvas.drawText(limitText, circleCx, circleCy - limitOffset, limitPaint)
+
+            // Top-right: Big bold current speed + unit
+            val speedCx = 172f
+            val speedStr = curSpeed.toString()
+            val speedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = inkColor
+                textAlign = Paint.Align.CENTER
+                textSize = if (speedStr.length >= 3) 50f else 62f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            canvas.drawText(speedStr, speedCx, 96f, speedPaint)
+
+            val unitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = slateColor
+                textAlign = Paint.Align.CENTER
+                textSize = 15f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            canvas.drawText(speedUnit, speedCx, 118f, unitPaint)
+
+            if (showCam && camDist != null) {
+                val camBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FEF3C7") }
+                val camRect = RectF(122f, 126f, 224f, 146f)
+                canvas.drawRoundRect(camRect, 10f, 10f, camBg)
+                val camPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#B45309")
+                    textAlign = Paint.Align.CENTER
+                    textSize = 11.5f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                }
+                canvas.drawText("CAM ${DistanceFormatter.format(camDist, useMetric)}", camRect.centerX(), 140f, camPaint)
+            }
+
+            // Perspective lane lines
+            canvas.drawLine(90f, 160f, 28f, 272f, lanePaint)
+            canvas.drawLine(150f, 160f, 212f, 272f, lanePaint)
+            canvas.drawLine(98f, 174f, 82f, 206f, streakPaint)
+            canvas.drawLine(142f, 222f, 160f, 256f, streakPaint)
+
+            // Honda Air Blade (AB) scooter rear-view
+            drawScooterAvatar(canvas, width / 2f, 224f, 104f, vehicleBitmap)
+
+            // Bottom road name (up to 2 lines)
+            if (roadName.isNotEmpty()) {
+                drawCenteredRoadName(
+                    canvas = canvas,
+                    text = roadName,
+                    centerX = width / 2f,
+                    topY = 278f,
+                    maxWidth = width - 20,
+                    textSize = 13.5f,
+                    color = Color.parseColor("#334155")
+                )
+            }
+        } else {
+            // Landscape 320x240 layout: huge solid RED speed limit left, speed + AB scooter center/right
+            val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isOver) Color.parseColor("#FF1744") else brandColor
+                textAlign = Paint.Align.LEFT
+                textSize = 14f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val topHeader = when {
+                isOver -> "QUÁ TỐC ĐỘ! $timeText"
+                !endedText.isNullOrBlank() -> "HẾT GIỚI HẠN"
+                else -> "REPINAV • $timeText"
+            }
+            if (!isOver && !endedText.isNullOrBlank()) headerPaint.color = Color.parseColor("#16A34A")
+            canvas.drawText(topHeader, 14f, 22f, headerPaint)
+
+            if (showCam && camDist != null) {
+                val camPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#B45309")
+                    textAlign = Paint.Align.RIGHT
+                    textSize = 13f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                }
+                canvas.drawText("CAM ${DistanceFormatter.format(camDist, useMetric)}", width - 14f, 22f, camPaint)
+            }
+
+            // Left: HUGE solid RED circle with bold WHITE max speed limit
+            val circleRadius = 56f
+            val circleCx = 72f
+            val circleCy = 112f
+            if (isOver && flashPhase) {
+                canvas.drawCircle(circleCx, circleCy, circleRadius + 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(105, 255, 23, 68)
+                })
+            }
+            canvas.drawCircle(circleCx, circleCy, circleRadius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = redFillColor
+            })
+            canvas.drawCircle(circleCx, circleCy, circleRadius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 3f
+                color = Color.WHITE
+            })
+            val limitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textAlign = Paint.Align.CENTER
+                textSize = when {
+                    limitText.length >= 6 -> 28f
+                    limitText.length >= 5 -> 32f
+                    limitText.length >= 3 -> 46f
+                    else -> 60f
+                }
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val limitOffset = (limitPaint.descent() + limitPaint.ascent()) / 2f
+            canvas.drawText(limitText, circleCx, circleCy - limitOffset, limitPaint)
+
+            // Center-right: current speed + blue lane + Honda AB scooter
+            val laneCx = 228f
+            canvas.drawLine(laneCx - 30f, 108f, laneCx - 74f, 200f, lanePaint)
+            canvas.drawLine(laneCx + 30f, 108f, laneCx + 74f, 200f, lanePaint)
+
+            val speedStr = curSpeed.toString()
+            val speedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = inkColor
+                textAlign = Paint.Align.CENTER
+                textSize = if (speedStr.length >= 3) 48f else 58f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            canvas.drawText(speedStr, laneCx, 82f, speedPaint)
+            val unitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = slateColor
+                textAlign = Paint.Align.CENTER
+                textSize = 14f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            canvas.drawText(speedUnit, laneCx, 101f, unitPaint)
+
+            drawScooterAvatar(canvas, laneCx, 156f, 82f, vehicleBitmap)
+
+            if (roadName.isNotEmpty()) {
+                drawCenteredRoadName(
+                    canvas = canvas,
+                    text = roadName,
+                    centerX = width / 2f,
+                    topY = 204f,
+                    maxWidth = width - 24,
+                    textSize = 14f,
+                    color = Color.parseColor("#334155")
+                )
+            }
+        }
+
+        if (isOver) {
+            drawNeonBorder(canvas, width, height, flashPhase, strongGlow = true)
+        }
+
+        val baos = ByteArrayOutputStream(18_000)
+        val quality = jpegQuality.coerceIn(45, 92)
+        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+        return RenderedEsp32Frame(
+            bitmap = bitmap,
+            jpegBytes = baos.toByteArray()
+        )
+    }
+
+    private fun drawScooterAvatar(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        size: Float,
+        vehicleBitmap: Bitmap?
+    ) {
+        if (vehicleBitmap != null && !vehicleBitmap.isRecycled) {
+            val half = size / 2f
+            val dst = RectF(cx - half, cy - half, cx + half, cy + half)
+            canvas.drawBitmap(vehicleBitmap, null, dst, Paint(Paint.FILTER_BITMAP_FLAG))
+            return
+        }
+        // Minimalist rear-view Honda AB scooter silhouette fallback for unit tests / no-bitmap callers
+        val darkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1E293B") }
+        val whitePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#F8FAFC") }
+        val redLight = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#DC2626") }
+        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(55, 15, 23, 42) }
+
+        val s = size / 100f
+        canvas.drawOval(RectF(cx - 26f * s, cy + 32f * s, cx + 26f * s, cy + 44f * s), shadowPaint)
+        // Rear tire
+        canvas.drawRoundRect(RectF(cx - 9f * s, cy + 12f * s, cx + 9f * s, cy + 38f * s), 6f * s, 6f * s, darkPaint)
+        // Body
+        canvas.drawRoundRect(RectF(cx - 17f * s, cy - 12f * s, cx + 17f * s, cy + 16f * s), 8f * s, 8f * s, whitePaint)
+        canvas.drawRoundRect(RectF(cx - 17f * s, cy - 12f * s, cx + 17f * s, cy + 16f * s), 8f * s, 8f * s, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f * s
+            color = Color.parseColor("#334155")
+        })
+        // Handlebars & mirrors
+        canvas.drawLine(cx - 26f * s, cy - 26f * s, cx + 26f * s, cy - 26f * s, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#1E293B")
+            strokeWidth = 4f * s
+            strokeCap = Paint.Cap.ROUND
+        })
+        canvas.drawCircle(cx - 24f * s, cy - 38f * s, 5f * s, darkPaint)
+        canvas.drawCircle(cx + 24f * s, cy - 38f * s, 5f * s, darkPaint)
+        // Iconic sharp dual AB taillights
+        canvas.drawRoundRect(RectF(cx - 12f * s, cy - 7f * s, cx - 2f * s, cy - 1f * s), 2f * s, 2f * s, redLight)
+        canvas.drawRoundRect(RectF(cx + 2f * s, cy - 7f * s, cx + 12f * s, cy - 1f * s), 2f * s, 2f * s, redLight)
+        // License plate
+        canvas.drawRect(RectF(cx - 8f * s, cy + 4f * s, cx + 8f * s, cy + 13f * s), whitePaint)
+    }
+
+    private fun drawNeonBorder(
+        canvas: Canvas,
+        width: Int,
+        height: Int,
+        flashPhase: Boolean,
+        strongGlow: Boolean
+    ) {
+        val outerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = if (strongGlow) 14f else 10f
+            color = if (flashPhase) Color.argb(235, 255, 23, 68) else Color.argb(145, 220, 38, 38)
+        }
+        val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = if (flashPhase) 4f else 2.5f
+            color = if (flashPhase) Color.parseColor("#FFD6DF") else Color.parseColor("#FF5252")
+        }
+        canvas.drawRect(3f, 3f, width - 3f, height - 3f, outerPaint)
+        canvas.drawRect(6f, 6f, width - 6f, height - 6f, corePaint)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun drawCenteredRoadName(
+        canvas: Canvas,
+        text: String,
+        centerX: Float,
+        topY: Float,
+        maxWidth: Int,
+        textSize: Float,
+        color: Int
+    ) {
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            this.textSize = textSize
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, maxWidth.coerceAtLeast(40))
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setMaxLines(2)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .setLineSpacing(1.0f, 1.05f)
+            .build()
+        canvas.save()
+        canvas.translate(centerX - maxWidth / 2f, topY)
+        layout.draw(canvas)
+        canvas.restore()
     }
 
     private fun latLngToWorldPx(lat: Double, lng: Double, scale: Double): Pair<Double, Double> {

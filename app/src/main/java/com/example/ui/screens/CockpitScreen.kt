@@ -96,6 +96,7 @@ import com.example.ui.components.InteractiveRouteMap
 import com.example.ui.components.ManeuverGlyph
 import com.example.ui.components.MapLocationPickerDialog
 import com.example.ui.components.MapPickTarget
+import com.example.ui.components.SimpleHudDialog
 import com.example.ui.components.fitRouteCamera
 import kotlin.math.roundToInt
 
@@ -103,6 +104,7 @@ import kotlin.math.roundToInt
 fun CockpitScreen(
     viewModel: RepiNavViewModel,
     onNavigateToDevices: () -> Unit,
+    onNavigateToSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -124,6 +126,7 @@ fun CockpitScreen(
 
     var activeMapPickerTarget by remember { mutableStateOf<MapPickTarget?>(null) }
     var showFullRouteMap by remember { mutableStateOf(false) }
+    var showSimpleHud by remember { mutableStateOf(false) }
     var pendingHazardLocation by remember { mutableStateOf<LatLngPoint?>(null) }
     var pendingStartGpsAfterPermission by remember { mutableStateOf(false) }
     var mapCenter by remember { mutableStateOf(LatLngPoint(10.7769, 106.7009)) }
@@ -313,30 +316,25 @@ fun CockpitScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // Road speed sign badge
+                        // Solid red speed-limit badge (tap to open fullscreen Simple HUD)
                         Surface(
+                            onClick = { showSimpleHud = true },
                             shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.surface,
+                            color = Color(0xFFDC2626),
                             border = BorderStroke(
-                                3.dp,
-                                if (navState.isOverSpeedLimit) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                }
+                                2.5.dp,
+                                if (navState.isOverSpeedLimit) Color(0xFFFCA5A5) else Color.White
                             ),
-                            modifier = Modifier.size(48.dp)
+                            modifier = Modifier
+                                .size(50.dp)
+                                .testTag("open_simple_hud_badge")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
                                     text = limit?.toString() ?: "--",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (navState.isOverSpeedLimit) {
-                                        MaterialTheme.colorScheme.error
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    }
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Black,
+                                    color = Color.White
                                 )
                             }
                         }
@@ -407,6 +405,13 @@ fun CockpitScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        }
+
+                        TextButton(
+                            onClick = { showSimpleHud = true },
+                            modifier = Modifier.testTag("open_simple_hud_button")
+                        ) {
+                            Text("HUD", fontWeight = FontWeight.Bold)
                         }
 
                         IconButton(
@@ -1241,8 +1246,17 @@ fun CockpitScreen(
             AddCustomHazardDialog(
                 location = loc,
                 onReverseGeocode = { pt -> viewModel.reverseGeocodePoint(pt) },
-                onSave = { type, maxSpeedKmh, note ->
-                    viewModel.addCustomHazard(type, loc, maxSpeedKmh, note)
+                onSave = { type, maxSpeedKmh, note, rangeStartSpeedKmh, direction, headingDeg, extraSigns ->
+                    viewModel.addCustomHazard(
+                        type = type,
+                        location = loc,
+                        maxSpeedKmh = maxSpeedKmh,
+                        note = note,
+                        rangeStartSpeedKmh = rangeStartSpeedKmh,
+                        direction = direction,
+                        headingDeg = headingDeg,
+                        extraSigns = extraSigns
+                    )
                     pendingHazardLocation = null
                     Toast.makeText(
                         context,
@@ -1251,6 +1265,26 @@ fun CockpitScreen(
                     ).show()
                 },
                 onDismiss = { pendingHazardLocation = null }
+            )
+        }
+
+        if (showSimpleHud) {
+            SimpleHudDialog(
+                navState = navState,
+                useMetricUnits = prefs.useMetricUnits,
+                voiceAlertsEnabled = prefs.voiceAlertsEnabled,
+                onToggleVoice = {
+                    viewModel.setVoiceAlertsEnabled(!prefs.voiceAlertsEnabled)
+                },
+                onAddHazard = {
+                    showSimpleHud = false
+                    pendingHazardLocation = navState.currentLocation ?: mapCenter
+                },
+                onOpenSettings = {
+                    showSimpleHud = false
+                    onNavigateToSettings()
+                },
+                onDismiss = { showSimpleHud = false }
             )
         }
     }

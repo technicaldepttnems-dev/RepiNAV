@@ -11,6 +11,8 @@ import com.example.ble.RepiBandBleManager
 import com.example.ble.RepiBandProtocol
 import com.example.data.CustomHazardPin
 import com.example.data.CustomHazardType
+import com.example.data.TravelDirection
+import com.example.data.TravelDirectionMatcher
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
@@ -65,6 +67,14 @@ class NavigationEngine(
     private var lastAnnouncedSpeedLimitKmh: Int? = null
     private var wasOverSpeed: Boolean = false
 
+    // Custom speed zone & direction-aware sign state
+    private var activeCustomZonePin: CustomHazardPin? = null
+    private var activeCustomZonePinId: Long? = null
+    private var lastEndedPinId: Long? = null
+    private var recentlyEndedBannerUntilMs: Long = 0L
+    private var lastBearingPoint: LatLngPoint? = null
+    private var lastHeadingDeg: Float? = null
+
     // Off-route auto-rerouting state
     private var offRouteFixCount: Int = 0
     private var isRerouting: Boolean = false
@@ -74,6 +84,8 @@ class NavigationEngine(
         const val OFF_ROUTE_THRESHOLD_METERS = 45.0
         const val OFF_ROUTE_CONFIRM_FIXES = 2
         const val REROUTE_COOLDOWN_MS = 12_000L
+        const val CUSTOM_SIGN_TRIGGER_METERS = 150.0
+        const val CUSTOM_ZONE_MAX_FALLBACK_METERS = 5000.0
     }
 
     private var useMetricUnits: Boolean = true
@@ -97,6 +109,11 @@ class NavigationEngine(
     }
 
     fun updateCustomHazards(pins: List<CustomHazardPin>) {
+        val activeId = activeCustomZonePinId
+        if (activeId != null && pins.none { it.id == activeId }) {
+            activeCustomZonePin = null
+            activeCustomZonePinId = null
+        }
         _uiState.update { state ->
             val updated = state.copy(customHazards = pins)
             val refLoc = updated.currentLocation
@@ -104,9 +121,14 @@ class NavigationEngine(
             if (refLoc != null) {
                 val nearest = updated.allCameras.minByOrNull { it.location.distanceMetersTo(refLoc) }
                 val nearestDist = nearest?.location?.distanceMetersTo(refLoc)?.roundToInt()
+                val zoneStillValid = activeCustomZonePinId != null && pins.any { it.id == activeCustomZonePinId }
                 updated.copy(
                     nearestCamera = nearest,
-                    nearestCameraDistanceMeters = nearestDist
+                    nearestCameraDistanceMeters = nearestDist,
+                    isCustomSpeedZoneActive = zoneStillValid && updated.isCustomSpeedZoneActive,
+                    activeSpeedRangeLabel = if (zoneStillValid) updated.activeSpeedRangeLabel else null,
+                    activeZoneDirectionLabel = if (zoneStillValid) updated.activeZoneDirectionLabel else null,
+                    activeZoneSigns = if (zoneStillValid) updated.activeZoneSigns else emptyList()
                 )
             } else {
                 updated
@@ -160,13 +182,25 @@ class NavigationEngine(
             val loc = result.lastLocation ?: return
             val point = LatLngPoint(loc.latitude, loc.longitude)
             val speedKmh = if (loc.hasSpeed()) (loc.speed * 3.6f).roundToInt() else 0
+            val heading = when {
+                loc.hasBearing() && speedKmh >= 5 -> TravelDirectionMatcher.normalizeHeading(loc.bearing)
+                else -> updateHeadingFromPoints(point)
+            }
+            if (heading != null) {
+                lastHeadingDeg = heading
+            }
 
             _uiState.update {
                 val limit = it.roadSpeedLimitKmh
-                val over = limit != null && !it.isSimulating && speedKmh > limit + 3
+                val over = if (limit != null && !it.isSimulating) {
+                    if (it.isCustomSpeedZoneActive) speedKmh > limit else speedKmh > limit + 3
+                } else {
+                    false
+                }
                 it.copy(
                     currentLocation = point,
                     currentSpeedKmh = if (it.isSimulating) it.currentSpeedKmh else speedKmh,
+                    currentBearingDeg = heading ?: it.currentBearingDeg,
                     isOverSpeedLimit = over,
                     gpsStatusText = "Live GPS (${String.format("%.4f, %.4f", point.lat, point.lng)})"
                 )
@@ -178,9 +212,28 @@ class NavigationEngine(
                 processGpsProgress(point, speedKmh)
                 evaluateSpeedAndCameras(point, speedKmh)
             } else if (!_uiState.value.isSimulating) {
-                evaluateNearestCameraOnly(point)
+                evaluateSpeedAndCameras(point, speedKmh)
             }
         }
+    }
+
+    private fun updateHeadingFromPoints(nextPoint: LatLngPoint): Float? {
+        val prev = lastBearingPoint
+        if (prev == null) {
+            lastBearingPoint = nextPoint
+            return lastHeadingDeg
+        }
+        val dist = prev.distanceMetersTo(nextPoint)
+        if (dist < 6.0) return lastHeadingDeg
+        lastBearingPoint = nextPoint
+        val lat1 = Math.toRadians(prev.lat)
+        val lat2 = Math.toRadians(nextPoint.lat)
+        val dLng = Math.toRadians(nextPoint.lng - prev.lng)
+        val y = kotlin.math.sin(dLng) * kotlin.math.cos(lat2)
+        val x = kotlin.math.cos(lat1) * kotlin.math.sin(lat2) -
+            kotlin.math.sin(lat1) * kotlin.math.cos(lat2) * kotlin.math.cos(dLng)
+        val deg = Math.toDegrees(kotlin.math.atan2(y, x)).toFloat()
+        return TravelDirectionMatcher.normalizeHeading(deg)
     }
 
     suspend fun planRoute(
@@ -244,6 +297,10 @@ class NavigationEngine(
         lastZoneReminderTimeMs = 0L
         lastAnnouncedSpeedLimitKmh = null
         wasOverSpeed = false
+        activeCustomZonePin = null
+        activeCustomZonePinId = null
+        lastEndedPinId = null
+        recentlyEndedBannerUntilMs = 0L
         offRouteFixCount = 0
         isRerouting = false
         lastRerouteTimeMs = 0L
@@ -566,6 +623,8 @@ class NavigationEngine(
                         lat = pStart.lat + (pEnd.lat - pStart.lat) * simProgress,
                         lng = pStart.lng + (pEnd.lng - pStart.lng) * simProgress
                     )
+                    val simHeading = updateHeadingFromPoints(simPoint)
+                    if (simHeading != null) lastHeadingDeg = simHeading
 
                     _uiState.update {
                         it.copy(
@@ -577,6 +636,7 @@ class NavigationEngine(
                             remainingDistanceMeters = remainingTotal,
                             etaMinutes = etaMin,
                             currentSpeedKmh = simSpeed,
+                            currentBearingDeg = simHeading ?: it.currentBearingDeg,
                             alertStage = stage,
                             nextStepPreview = nextAfter,
                             currentLocation = simPoint
@@ -745,15 +805,16 @@ class NavigationEngine(
                             ).distinctBy { it.id }
                         val nearest = combined.minByOrNull { it.location.distanceMetersTo(location) }
                         val nearestDist = nearest?.location?.distanceMetersTo(location)?.roundToInt()
-                        val customSign = state.customHazards
-                            .filter { it.type == CustomHazardType.SPEED_LIMIT_SIGN && it.maxSpeedKmh != null }
-                            .filter { it.location.distanceMetersTo(location) <= 180.0 }
-                            .minByOrNull { it.location.distanceMetersTo(location) }
-                        val effectiveLimit = customSign?.maxSpeedKmh ?: snapshot.speedLimitKmh ?: state.roadSpeedLimitKmh
-                        val effectiveRoad = customSign?.note?.takeIf { it.isNotBlank() }
+                        val zonePin = activeCustomZonePin
+                        val effectiveLimit = zonePin?.effectiveLimitKmh ?: snapshot.speedLimitKmh ?: state.roadSpeedLimitKmh
+                        val effectiveRoad = zonePin?.note?.takeIf { it.isNotBlank() }
                             ?: snapshot.speedLimitRoadName
                             ?: state.speedLimitRoadName
-                        val over = effectiveLimit != null && state.currentSpeedKmh > effectiveLimit + 3
+                        val over = if (effectiveLimit != null) {
+                            if (zonePin != null) state.currentSpeedKmh > effectiveLimit else state.currentSpeedKmh > effectiveLimit + 3
+                        } else {
+                            false
+                        }
                         state.copy(
                             roadSpeedLimitKmh = effectiveLimit,
                             speedLimitRoadName = effectiveRoad,
@@ -785,35 +846,119 @@ class NavigationEngine(
     }
 
     private fun evaluateSpeedAndCameras(point: LatLngPoint, speedKmh: Int) {
+        val now = System.currentTimeMillis()
         val state = _uiState.value
         val cameras = state.allCameras
         val nearest = cameras.minByOrNull { it.location.distanceMetersTo(point) }
         val nearestDist = nearest?.location?.distanceMetersTo(point)?.roundToInt()
-        val nearbyCustomSign = state.customHazards
-            .filter { it.type == CustomHazardType.SPEED_LIMIT_SIGN && it.maxSpeedKmh != null }
-            .filter { it.location.distanceMetersTo(point) <= 180.0 }
+        val userHeading = state.currentBearingDeg ?: lastHeadingDeg
+
+        // 1. Check nearby custom end-of-speed-limit signs matching direction
+        val nearbyEndSign = state.customHazards
+            .filter { it.hasEndSpeedLimit && !it.hasSpeedLimit }
+            .filter { TravelDirectionMatcher.matches(it.direction, it.headingDeg, userHeading) }
+            .filter { it.location.distanceMetersTo(point) <= CUSTOM_SIGN_TRIGGER_METERS }
             .minByOrNull { it.location.distanceMetersTo(point) }
+
+        if (nearbyEndSign != null && lastEndedPinId != nearbyEndSign.id) {
+            lastEndedPinId = nearbyEndSign.id
+            activeCustomZonePin = null
+            activeCustomZonePinId = null
+            lastAnnouncedSpeedLimitKmh = null
+            wasOverSpeed = false
+            recentlyEndedBannerUntilMs = now + 10_000L
+            voiceAlertManager?.speakEndSpeedLimit(
+                isUrbanEnd = nearbyEndSign.allSignTypes.contains(CustomHazardType.END_URBAN_AREA)
+            )
+            _uiState.update {
+                it.copy(
+                    roadSpeedLimitKmh = null,
+                    speedLimitRoadName = nearbyEndSign.note.takeIf { n -> n.isNotBlank() } ?: it.speedLimitRoadName,
+                    activeSpeedRangeLabel = null,
+                    activeZoneDirectionLabel = null,
+                    activeZoneSigns = emptyList(),
+                    isCustomSpeedZoneActive = false,
+                    recentlyEndedLimitText = nearbyEndSign.type.labelVi,
+                    isOverSpeedLimit = false,
+                    nearestCamera = nearest,
+                    nearestCameraDistanceMeters = nearestDist
+                )
+            }
+            return
+        }
+
+        // 2. Check nearby custom speed-limit / urban-area signs matching direction
+        val nearbyCustomSign = state.customHazards
+            .filter { it.hasSpeedLimit && it.effectiveLimitKmh != null }
+            .filter { TravelDirectionMatcher.matches(it.direction, it.headingDeg, userHeading) }
+            .filter { it.location.distanceMetersTo(point) <= CUSTOM_SIGN_TRIGGER_METERS }
+            .minByOrNull { it.location.distanceMetersTo(point) }
+
+        var newlyEnteredZone = false
+        if (nearbyCustomSign != null && nearbyCustomSign.id != activeCustomZonePinId) {
+            activeCustomZonePin = nearbyCustomSign
+            activeCustomZonePinId = nearbyCustomSign.id
+            lastEndedPinId = null
+            recentlyEndedBannerUntilMs = 0L
+            newlyEnteredZone = true
+        }
+
+        // Expire latched custom zone only if user drove far past it without hitting an end sign
+        val currentZone = activeCustomZonePin
+        if (currentZone != null && currentZone.location.distanceMetersTo(point) > CUSTOM_ZONE_MAX_FALLBACK_METERS) {
+            activeCustomZonePin = null
+            activeCustomZonePinId = null
+        }
+
+        val effectiveZone = activeCustomZonePin
         val nearestOsmSignLimit = state.routeSpeedSigns
+            .filter { !it.isEndLimit && it.maxSpeedKmh > 0 }
             .filter { it.location.distanceMetersTo(point) <= 150.0 }
             .minByOrNull { it.location.distanceMetersTo(point) }
             ?.maxSpeedKmh
-        val limit = nearbyCustomSign?.maxSpeedKmh ?: state.roadSpeedLimitKmh ?: nearestOsmSignLimit
-        val roadName = nearbyCustomSign?.note?.takeIf { it.isNotBlank() }
+
+        val limit = effectiveZone?.effectiveLimitKmh ?: state.roadSpeedLimitKmh ?: nearestOsmSignLimit
+        val roadName = effectiveZone?.note?.takeIf { it.isNotBlank() }
             ?: state.speedLimitRoadName
             ?: state.currentStreet
-        val overSpeed = limit != null && speedKmh > limit + 3
+        val isCustomActive = effectiveZone != null
+        // Strict overspeed check on user-pinned zones ("40-40 quá 40 là nháy đỏ")
+        val overSpeed = if (limit != null) {
+            if (isCustomActive) speedKmh > limit else speedKmh > limit + 3
+        } else {
+            false
+        }
+        val endedBanner = if (now < recentlyEndedBannerUntilMs) state.recentlyEndedLimitText else null
 
         _uiState.update {
             it.copy(
                 roadSpeedLimitKmh = limit,
-                speedLimitRoadName = if (nearbyCustomSign != null) roadName else it.speedLimitRoadName,
+                speedLimitRoadName = if (effectiveZone != null) roadName else it.speedLimitRoadName,
+                activeSpeedRangeLabel = effectiveZone?.speedDisplayLabel,
+                activeZoneDirectionLabel = effectiveZone?.direction?.takeIf { d -> d != TravelDirection.BOTH }?.shortLabel,
+                activeZoneSigns = effectiveZone?.allSignTypes?.map { s -> s.shortLabel }.orEmpty(),
+                isCustomSpeedZoneActive = isCustomActive,
+                recentlyEndedLimitText = endedBanner,
                 nearestCamera = nearest,
                 nearestCameraDistanceMeters = nearestDist,
                 isOverSpeedLimit = overSpeed
             )
         }
 
-        val now = System.currentTimeMillis()
+        if (newlyEnteredZone && effectiveZone != null && limit != null) {
+            lastAnnouncedSpeedLimitKmh = limit
+            lastZoneReminderTimeMs = now
+            val extraLabels = effectiveZone.allSignTypes
+                .filter { it != CustomHazardType.SPEED_LIMIT_SIGN }
+                .map { it.labelVi }
+            voiceAlertManager?.speakCustomSpeedZone(
+                rangeLabel = effectiveZone.speedDisplayLabel,
+                limitKmh = limit,
+                roadName = effectiveZone.note.takeIf { it.isNotBlank() },
+                extraLabels = extraLabels
+            )
+        }
+
         dispatchContinuousSpeedReminders(
             now = now,
             speedKmh = speedKmh,
